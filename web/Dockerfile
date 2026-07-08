@@ -15,7 +15,7 @@ FROM node:22-alpine
 WORKDIR /app
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
-COPY --from=build /app/public ./public 2>/dev/null || true
+COPY --from=build /app/public ./public
 
 ENV PORT=3000
 EXPOSE 3000

@@ -9,7 +9,32 @@ Personal health & finances dashboard: workouts, calories, and weight tracking, p
 
 ## Setup
 
-### AI-assisted setup (recommended)
+Three ways to run it — pick whichever fits you:
+
+| | You need | How |
+|---|---|---|
+| 🐳 [Docker](#-docker-easiest) | Docker Desktop only | `docker compose up` |
+| 🤖 [AI-assisted](#-ai-assisted-setup) | Claude Code or Antigravity | *"set up the dashboard for me"* |
+| 🛠️ [Native](#%EF%B8%8F-native-setup-swift--node) | Swift 5.9+, Node 18+ | `./start.sh` |
+
+### 🐳 Docker (easiest)
+
+No dev tools needed. Install [Docker Desktop](https://docs.docker.com/get-started/get-docker/), then:
+
+```bash
+git clone https://github.com/Icycoal/my-dashboard.git
+cd my-dashboard
+cp backend/.env.example backend/.env    # Windows PowerShell: copy backend\.env.example backend\.env
+docker compose up
+```
+
+The first build takes a few minutes. When it settles, open http://localhost:3000, register your account, then personalize the admin settings page. Your data persists in Docker volumes across restarts; stop with Ctrl-C or `docker compose down`.
+
+On macOS/Linux, `./start.sh --docker` does the same but also generates a random JWT secret in `backend/.env` for you.
+
+Plaid keys are optional — the app runs without them, only bank linking is disabled. Add them to `backend/.env` any time (see [Native setup](#%EF%B8%8F-native-setup-swift--node), step 2) and restart.
+
+### 🤖 AI-assisted setup
 
 The repo ships with agent instructions, so an AI coding assistant can do the whole setup for you — env files, Plaid keys, account creation, and personalizing the settings:
 
@@ -31,25 +56,25 @@ Then say: *"set up the dashboard for me"* (the bundled `/setup` skill kicks in).
 
 Either way, the agent will ask you for your personal values (birthday, pay details, Plaid keys) as it goes.
 
-### Manual setup
+### 🛠️ Native setup (Swift + Node)
 
-1. **Configure the backend** — copy `backend/.env.example` to `backend/.env` and fill in your values:
-   - `HEALTH_JWT_SECRET`: any long random string (`openssl rand -hex 32`)
-   - `PLAID_CLIENT_ID` / `PLAID_SECRET`: your own keys from the [Plaid dashboard](https://dashboard.plaid.com/developers/keys) (free sandbox tier works)
-   - `ALLOW_REGISTER=true` while creating your account, then remove it
-2. **(Optional) Configure the web app** — copy `web/.env.local.example` to `web/.env.local` if you want the apartment agent.
-3. **Install web dependencies**: `cd web && npm install`
-4. **Run everything**:
+Requires Swift 5.9+ (macOS: `xcode-select --install`) and Node 18+.
 
-```bash
-./start.sh
-```
+1. **Run everything**:
 
-This starts the Vapor backend on port 8080 and the Next.js app on port 3000. Stop with `./stop.sh` (or Ctrl-C).
+   ```bash
+   ./start.sh
+   ```
+
+   On first run this creates `backend/.env` with a generated JWT secret, installs web dependencies, builds both apps (the Swift build takes several minutes the first time), and starts the Vapor backend on port 8080 plus the Next.js app on port 3000. Stop with `./stop.sh` (or Ctrl-C). If Swift or Node are missing, it tells you what to install — or falls back to Docker if you have it.
+
+2. **(Optional) Add Plaid keys** to `backend/.env` to enable bank linking: `PLAID_CLIENT_ID` / `PLAID_SECRET` from the [Plaid dashboard](https://dashboard.plaid.com/developers/keys) (free sandbox tier works). Restart after editing.
+
+3. **(Optional) Configure the web app** — copy `web/.env.local.example` to `web/.env.local` if you want the apartment agent.
+
+4. **Create your account**: visit http://localhost:3000, register, then set your personal details (birth year, pay schedule, rates, etc.) in the admin settings page. Once your account exists, remove `ALLOW_REGISTER=true` from `backend/.env` to lock registration.
 
 The SQLite databases (`backend/db.sqlite`, `web/data/`) are created automatically on first run and stay local — they are never committed.
-
-5. **Create your account**: visit http://localhost:3000, register, then set your personal details (birth year, pay schedule, rates, etc.) in the admin settings page.
 
 ## API quick test
 

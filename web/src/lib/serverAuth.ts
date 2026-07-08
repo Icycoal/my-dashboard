@@ -3,8 +3,9 @@ import { NextResponse } from "next/server";
 
 // Verifies the Vapor backend's HS256 JWT (payload { sub: userId, exp }).
 // The secret is shared via HEALTH_JWT_SECRET — start.sh exports backend/.env
-// into both processes. The fallback matches the backend's dev fallback.
-const SECRET = () => process.env.HEALTH_JWT_SECRET ?? "dev-only-change-me";
+// into both processes. The fallback matches the backend's dev fallback, and
+// (like the backend) treats an empty value as unset so both sides agree.
+const SECRET = () => process.env.HEALTH_JWT_SECRET || "dev-only-change-me";
 
 /** Returns the authenticated user id, or null if the token is missing/invalid. */
 export function verifyAuth(req: Request): string | null {

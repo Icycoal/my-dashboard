@@ -12,14 +12,16 @@ public func configure(_ app: Application) async throws {
     )
     app.middleware.use(CORSMiddleware(configuration: corsConfig), at: .beginning)
 
-    // SQLite database (file-based at ./db.sqlite)
-    app.databases.use(.sqlite(.file("db.sqlite")), as: .sqlite)
+    // SQLite database — file path overridable via DATABASE_PATH (used by Docker)
+    let dbPath = Environment.get("DATABASE_PATH") ?? "db.sqlite"
+    app.databases.use(.sqlite(.file(dbPath)), as: .sqlite)
 
     // Allow larger JSON payloads (finance state can exceed the 16KB default)
     app.routes.defaultMaxBodySize = "10mb"
 
-    // JWT signing key — set HEALTH_JWT_SECRET in environment, fallback dev key
-    let jwtSecret = Environment.get("HEALTH_JWT_SECRET") ?? "dev-only-change-me"
+    // JWT signing key — set HEALTH_JWT_SECRET in environment, fallback dev key.
+    // Empty counts as unset so a blank .env template still yields a working key.
+    let jwtSecret = Environment.get("HEALTH_JWT_SECRET").flatMap { $0.isEmpty ? nil : $0 } ?? "dev-only-change-me"
     app.jwt.signers.use(.hs256(key: jwtSecret))
 
     // Migrations

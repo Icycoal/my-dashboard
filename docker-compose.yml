@@ -1,0 +1,36 @@
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8080:8080"
+    # backend/.env is optional here: without it the app still runs with the
+    # dev JWT fallback, but registration and Plaid linking stay disabled.
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      DATABASE_PATH: /app/data/db.sqlite
+    volumes:
+      - backend-data:/app/data
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    ports:
+      - "3000:3000"
+    env_file:
+      # Shares HEALTH_JWT_SECRET with the backend so the web server can verify tokens.
+      - path: backend/.env
+        required: false
+      # Optional apartment-agent config.
+      - path: web/.env.local
+        required: false
+    volumes:
+      - web-data:/app/data
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  backend-data:
+  web-data:

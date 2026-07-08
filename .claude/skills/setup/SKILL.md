@@ -16,7 +16,11 @@ swift --version   # Swift 5.9+ (macOS: comes with Xcode command line tools)
 node --version    # Node 18+
 ```
 
+If Swift or Node are missing, use Docker instead: `./start.sh --docker` (or `docker compose up` after step 2). The rest of this guide is identical either way — data then lives in Docker volumes instead of local files.
+
 ## 2. Backend env — `backend/.env`
+
+`./start.sh` creates this automatically on first run (copies `.env.example` and generates a random `HEALTH_JWT_SECRET`). To do it by hand instead:
 
 ```bash
 cp backend/.env.example backend/.env
