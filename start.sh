@@ -34,7 +34,7 @@ if [ "${1:-}" = "--docker" ]; then
 fi
 
 missing=()
-have swift || missing+=("Swift 5.9+ — macOS: xcode-select --install (other platforms: https://www.swift.org/install/)")
+have cargo || missing+=("Rust toolchain — install with: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh (https://rustup.rs)")
 have node || missing+=("Node 18+ — https://nodejs.org")
 
 if [ ${#missing[@]} -gt 0 ]; then
@@ -63,14 +63,14 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# --- Vapor backend (port 8080) ---
-if [ ! -d "$ROOT/backend/.build" ]; then
-  echo "[health] First build — compiling the Swift backend takes several minutes. This only happens once."
+# --- Rust backend (port 8080) ---
+if [ ! -d "$ROOT/backend/target" ]; then
+  echo "[health] First build — compiling the Rust backend takes a few minutes. This only happens once."
 fi
-echo "[health] Starting Vapor backend (port 8080)..."
+echo "[health] Starting Rust backend (port 8080)..."
 set -a; source "$ROOT/backend/.env"; set +a
 cd "$ROOT/backend"
-swift run App &
+cargo run --release &
 PIDS+=($!)
 
 # --- Next.js frontend (port 3000) ---

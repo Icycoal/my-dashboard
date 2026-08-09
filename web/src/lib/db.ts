@@ -64,7 +64,11 @@ function seedDefaults(db: Database.Database) {
     { key: "finances.default_appreciation_rate_pct", value: 3, type: "number", category: "finances", label: "Default Appreciation Rate %", description: "Default annual home appreciation rate" },
     { key: "finances.birth_year",               value: 2000, type: "number", category: "finances", label: "Birth Year",                description: "Used for age calculations in projections" },
     { key: "finances.birth_month",              value: 1,    type: "number", category: "finances", label: "Birth Month",               description: "1-12; used with Birth Year to prorate the HSA family→individual limit switch at age 26" },
+    { key: "finances.birth_day",                value: 1,    type: "number", category: "finances", label: "Birth Day",                 description: "1-31; used with Birth Month/Year for exact ages on projected milestone dates" },
     { key: "finances.budget_warning_threshold_pct", value: 80, type: "number", category: "finances", label: "Budget Warning Threshold %", description: "Budget usage % at which a warning is shown" },
+    { key: "finances.hsa_individual_from_year", value: 2026, type: "number", category: "finances", label: "HSA Individual Limit From Year", description: "First year HSA contributions use the individual (self-only) limit instead of family; 0 = automatic switch at age 26" },
+    { key: "finances.hsa_individual_from_month", value: 8, type: "number", category: "finances", label: "HSA Individual Limit From Month", description: "1-12; first month whose 1st falls under individual coverage — the switch year's limit is prorated by month (IRS rule)" },
+    { key: "finances.hsa_employer_annual", value: 0, type: "number", category: "finances", label: "HSA Employer Contribution ($/yr)", description: "Annual employer HSA deposit; counts toward the IRS limit (reduces auto payroll HSA withholding) and grows the HSA in projections, but never comes out of pay" },
   ]);
 
   // ── tax ───────────────────────────────────────────────────────────────

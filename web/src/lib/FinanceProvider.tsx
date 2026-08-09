@@ -1,7 +1,7 @@
 "use client";
 
-import { createContext, useContext, useReducer, useEffect, useRef, type ReactNode } from "react";
-import type { FinanceState, FinanceAction, AppSettings, Transaction } from "@/lib/finances-types";
+import { createContext, useContext, useReducer, useEffect, useRef, useState, type ReactNode } from "react";
+import type { FinanceState, FinanceAction, AppSettings, Transaction, DayOverride } from "@/lib/finances-types";
 import { healthRequest, getToken, authHeaders } from "@/lib/api";
 import { initClientSettings, financeSettings } from "@/lib/clientSettings";
 
@@ -38,6 +38,7 @@ const defaultState: FinanceState = {
   budgets: [],
   debts: [],
   contributions: [],
+  dayOverrides: [],
 };
 
 function financeReducer(state: FinanceState, action: FinanceAction): FinanceState {
@@ -73,18 +74,49 @@ function financeReducer(state: FinanceState, action: FinanceAction): FinanceStat
       }
       return { ...state, monthlyBills: [...state.monthlyBills, action.bill] };
     }
+    case "DELETE_BILL":
+      return {
+        ...state,
+        monthlyBills: state.monthlyBills.filter(
+          (b) => !(b.cardId === action.cardId && b.year === action.year && b.month === action.month),
+        ),
+      };
     case "ADD_RECURRING":
       return { ...state, recurringPayments: [...state.recurringPayments, action.payment] };
     case "DELETE_RECURRING":
       return { ...state, recurringPayments: state.recurringPayments.filter((r) => r.id !== action.id) };
     case "ADD_PAYCHECK":
       return { ...state, paychecks: [...state.paychecks, action.paycheck] };
+    case "UPDATE_PAYCHECK":
+      return {
+        ...state,
+        paychecks: state.paychecks.map((p) => (p.id === action.paycheck.id ? action.paycheck : p)),
+      };
     case "DELETE_PAYCHECK":
       return { ...state, paychecks: state.paychecks.filter((p) => p.id !== action.id) };
     case "ADD_TRANSACTION":
       return { ...state, transactions: [...state.transactions, action.transaction] };
+    case "UPDATE_TRANSACTION":
+      return {
+        ...state,
+        transactions: state.transactions.map((t) => (t.id === action.transaction.id ? action.transaction : t)),
+      };
     case "DELETE_TRANSACTION":
       return { ...state, transactions: state.transactions.filter((t) => t.id !== action.id) };
+    case "SET_DAY_OVERRIDE": {
+      const matches = (o: DayOverride) =>
+        o.year === action.override.year && o.month === action.override.month &&
+        o.day === action.override.day && o.sourceKey === action.override.sourceKey;
+      const exists = state.dayOverrides.some(matches);
+      return {
+        ...state,
+        dayOverrides: exists
+          ? state.dayOverrides.map((o) => (matches(o) ? action.override : o))
+          : [...state.dayOverrides, action.override],
+      };
+    }
+    case "DELETE_DAY_OVERRIDE":
+      return { ...state, dayOverrides: state.dayOverrides.filter((o) => o.id !== action.id) };
     case "SET_CURRENT_BALANCE":
       return { ...state, currentBalance: action.balance, currentBalanceDate: action.date };
     case "SET_PAY_CONFIG":
@@ -290,12 +322,30 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(financeReducer, defaultState);
   const loaded = useRef(false);
   const lastSyncedTxns = useRef<Map<string, string> | null>(null);
+  // initClientSettings writes a module-level singleton, which React can't see —
+  // without this bump, components that already rendered with DEFAULT_FINANCE
+  // (e.g. birthYear 2000 → wrong ages) never re-render when the real settings land.
+  const [, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
     fetch("/api/admin/settings", { headers: authHeaders() })
-      .then((r) => r.ok ? r.json() : null)
-      .then((data: AppSettings | null) => { if (data) initClientSettings(data); })
-      .catch(() => {});
+      .then((r) => {
+        if (!r.ok) {
+          // Don't fail silently: defaults (birthYear 2000, generic limits) quietly
+          // poison every age/limit downstream. 401 here usually means the web server
+          // is missing HEALTH_JWT_SECRET (backend/.env ↔ web/.env.local mismatch).
+          console.error(`Admin settings load failed (HTTP ${r.status}) — using DEFAULT settings; ages and limits will be wrong.`);
+          return null;
+        }
+        return r.json();
+      })
+      .then((data: AppSettings | null) => {
+        if (data) {
+          initClientSettings(data);
+          setSettingsLoaded(true);
+        }
+      })
+      .catch((e) => console.error("Admin settings load failed — using DEFAULT settings; ages and limits will be wrong.", e));
   }, []);
 
   useEffect(() => {

@@ -1,7 +1,7 @@
-import type { FinanceState, Transaction, YearlyPaySchedule } from '@/lib/finances-types';
+import type { FinanceState, Transaction, YearlyPaySchedule, DayOverride } from '@/lib/finances-types';
 import { getDaysInMonth } from './formatters';
-import { getMonthlyNetPay, getBiweeklyDatesInMonth, calculateBiweeklyPaycheckNet, calculateMonthlyPaycheck, calculateBiweeklyBreakdown, getEffectiveHourlyRate, calculateAnnualFederalTax, getStandardDeduction, type AnnualTaxSummary } from './tax';
-import { getContributionLimit, getContributionsTotal } from './contributions';
+import { getMonthlyNetPay, getBiweeklyDatesInMonth, calculateBiweeklyPaycheckNet, calculateMonthlyPaycheck, calculateBiweeklyBreakdown, getEffectiveHourlyRate, getManualTrad401kPerCheck, calculateAnnualFederalTax, getStandardDeduction, type AnnualTaxSummary } from './tax';
+import { getContributionLimit, getContributionsTotal, getHsaEmployerContribution } from './contributions';
 import { getMortgageInfo, getMonthlyOwnershipCosts, isOwnedMonth, isOnOrAfterPurchase, isMortgageActiveMonth, isRentCategory } from './realEstate';
 import { BIWEEKLY_CHECKS_PER_YEAR, BIWEEKLY_DAYS_PER_CHECK } from './constants';
 import { financeSettings } from '@/lib/clientSettings';
@@ -20,11 +20,21 @@ export function getBiweeklyContribAmounts(
   const { payConfig } = state;
   if (!payConfig.biweeklyStartDate) return { perCheck401k: 0, perCheckHsa: 0, numChecks: 0, annual401k: 0, annualHsa: 0 };
 
-  const biweeklyStartYear = new Date(payConfig.biweeklyStartDate + 'T12:00:00').getFullYear();
+  const biweeklyStart = new Date(payConfig.biweeklyStartDate + 'T12:00:00');
+  const biweeklyStartYear = biweeklyStart.getFullYear();
   const fromMonth = year > biweeklyStartYear ? 1 : (payConfig.contrib401kFromMonth ?? 1);
   let numChecks = 0;
   for (let m = fromMonth; m <= 12; m++) {
     numChecks += getBiweeklyDatesInMonth(payConfig.biweeklyStartDate, year, m).length;
+  }
+
+  // The very first check may be partial (started mid-pay-period). Count it
+  // fractionally so per-check amounts spread across the real paid days and the
+  // annual targets still land exactly.
+  const firstCheckFraction = Math.min(1, Math.max(0,
+    (payConfig.firstCheckWorkDays ?? BIWEEKLY_DAYS_PER_CHECK) / BIWEEKLY_DAYS_PER_CHECK));
+  if (year === biweeklyStartYear && biweeklyStart.getMonth() + 1 >= fromMonth && firstCheckFraction < 1) {
+    numChecks -= 1 - firstCheckFraction;
   }
 
   const limit401k = getContributionLimit(state, '401k', year);
@@ -49,9 +59,14 @@ export function getBiweeklyContribAmounts(
     ? limit401k
     : Math.min(limit401k, contribPct * grossPerCheck * BIWEEKLY_CHECKS_PER_YEAR);
   const remaining401k = Math.max(0, target401k - contributed401k);
-  const perCheck401k = numChecks > 0 ? Math.round(remaining401k / numChecks * 100) / 100 : 0;
+  const manualPerCheck401k = getManualTrad401kPerCheck(payConfig, year);
+  const perCheck401k = manualPerCheck401k != null
+    ? manualPerCheck401k
+    : (numChecks > 0 ? Math.round(remaining401k / numChecks * 100) / 100 : 0);
 
-  const remainingHsa = Math.max(0, limitHsa - contributedHsa);
+  // Employer HSA deposits count toward the IRS limit, so payroll withholding only
+  // needs to cover what's left after them (and any already-logged contributions).
+  const remainingHsa = Math.max(0, limitHsa - getHsaEmployerContribution(state, year) - contributedHsa);
   const perCheckHsa  = numChecks > 0 ? Math.round(remainingHsa / numChecks * 100) / 100 : 0;
 
   const annual401k = Math.round((contributed401k + perCheck401k * numChecks) * 100) / 100;
@@ -203,10 +218,46 @@ export function getDailyBudgetSummary(
   };
 }
 
+export interface CalendarEvent {
+  label: string;
+  amount: number;
+  // Exactly one of these (or neither, for events with no per-day edit path) identifies
+  // how the cash-flow calendar's day-detail view can edit/delete this occurrence:
+  txId?: string;         // a real Transaction record — edit/delete it directly
+  paycheckId?: string;   // a manual Paycheck record — edit/delete via UPDATE_PAYCHECK/DELETE_PAYCHECK
+  ccCardId?: string;     // a credit card bill — edit/delete via SET_BILL/DELETE_BILL for this cardId+year+month
+  sourceKey?: string;    // a formula-driven event (paycheck/recurring/house/brokerage) — edit/skip via a DayOverride
+  overrideId?: string;   // set when a DayOverride already exists for this sourceKey+day
+  skipped?: boolean;     // true when a DayOverride skipped this occurrence (shown so it can be restored)
+}
+
 export interface DailyBalanceEntry {
   day: number;
   balance: number;
-  events: { label: string; amount: number }[];
+  events: CalendarEvent[];
+}
+
+/**
+ * Applies a DayOverride (if any) for `sourceKey` on this day, then pushes the
+ * resulting event (unless skipped or zero) and returns the signed balance delta.
+ * `amount` must already be signed (positive = income, negative = expense).
+ */
+function applyEvent(
+  events: CalendarEvent[],
+  overridesForDay: DayOverride[],
+  sourceKey: string,
+  label: string,
+  amount: number,
+): number {
+  const ov = overridesForDay.find(o => o.sourceKey === sourceKey);
+  if (ov?.skip) {
+    events.push({ label, amount: 0, sourceKey, overrideId: ov.id, skipped: true });
+    return 0;
+  }
+  const finalAmount = ov?.amount ?? amount;
+  if (finalAmount === 0) return 0;
+  events.push({ label, amount: finalAmount, sourceKey, overrideId: ov?.id });
+  return finalAmount;
 }
 
 /**
@@ -295,6 +346,28 @@ export function calculateDailyBalances(
     ? calculateBiweeklyPaycheckNet(biweeklyPayConfigForMonth, { traditional401kPerCheck: auto401kPerCheck, hsaPerCheck: autoHsaPerCheck }, month, year) * biweeklyNormFactor
     : 0;
 
+  // The very first biweekly check may be partial (started mid-pay-period):
+  // prorate gross and per-check contributions to the workdays actually covered.
+  const firstCheckDays = state.payConfig.firstCheckWorkDays ?? BIWEEKLY_DAYS_PER_CHECK;
+  const firstCheckFraction = Math.min(1, Math.max(0, firstCheckDays / BIWEEKLY_DAYS_PER_CHECK));
+  const biweeklyOrigin = biweeklyStartDate ? new Date(biweeklyStartDate + 'T12:00:00') : null;
+  const firstCheckDay = biweeklyOrigin && firstCheckFraction < 1
+    && biweeklyOrigin.getFullYear() === year && biweeklyOrigin.getMonth() + 1 === month
+    ? biweeklyOrigin.getDate()
+    : 0;
+  const scale = (v: number | undefined) =>
+    v != null ? Math.round(v * firstCheckFraction * 100) / 100 : undefined;
+  const firstCheckNet = firstCheckDay > 0
+    ? (state.payConfig.biweeklyNetAmount
+        ? Math.round(state.payConfig.biweeklyNetAmount * firstCheckFraction * 100) / 100
+        : calculateBiweeklyPaycheckNet(
+            biweeklyPayConfigForMonth,
+            { traditional401kPerCheck: scale(auto401kPerCheck), hsaPerCheck: scale(autoHsaPerCheck), workDays: firstCheckDays },
+            month,
+            year,
+          ))
+    : 0;
+
   const monthlyActive = year < lastMonthlyPayYear
     || (year === lastMonthlyPayYear && month <= lastMonthlyPayMonth);
   const autoPayNet = monthlyActive
@@ -312,25 +385,29 @@ export function calculateDailyBalances(
   const mortgageActive = houseActive && isMortgageActiveMonth(re!, year, month);
 
   for (let day = 1; day <= daysInMonth; day++) {
-    const events: { label: string; amount: number }[] = [];
+    const events: CalendarEvent[] = [];
+    const overridesForDay = (state.dayOverrides ?? []).filter(
+      o => o.year === year && o.month === month && o.day === day
+    );
 
     // Monthly paycheck on payDay
-    if (day === payDay && autoPayNet > 0) {
-      events.push({ label: 'Paycheck (net)', amount: autoPayNet });
-      balance += autoPayNet;
+    if (day === payDay) {
+      balance += applyEvent(events, overridesForDay, 'auto-paycheck-monthly', 'Paycheck (net)', autoPayNet);
     }
 
     // Biweekly paychecks on their schedule (additive with monthly)
-    if (isBiweeklyMonth && biweeklyPayDays.includes(day) && biweeklyCheckNet > 0) {
-      events.push({ label: 'Paycheck (biweekly)', amount: biweeklyCheckNet });
-      balance += biweeklyCheckNet;
+    if (isBiweeklyMonth && biweeklyPayDays.includes(day)) {
+      const isPartialFirst = day === firstCheckDay;
+      const checkNet = isPartialFirst ? firstCheckNet : biweeklyCheckNet;
+      const label = isPartialFirst ? `Paycheck (biweekly, ${firstCheckDays}-day)` : 'Paycheck (biweekly)';
+      balance += applyEvent(events, overridesForDay, 'auto-paycheck-biweekly', label, checkNet);
     }
 
     // Manual/additional paychecks
     state.paychecks
       .filter(p => p.year === year && p.month === month && p.day === day)
       .forEach(p => {
-        events.push({ label: 'Paycheck', amount: p.amount });
+        events.push({ label: 'Paycheck', amount: p.amount, paycheckId: p.id });
         balance += p.amount;
       });
 
@@ -344,16 +421,20 @@ export function calculateDailyBalances(
         const bill = state.monthlyBills.find(
           b => b.cardId === card.id && b.year === billYear && b.month === billMonth
         );
-        if (bill && bill.billedAmount > 0) {
-          events.push({ label: card.name, amount: -bill.billedAmount });
-          balance -= bill.billedAmount;
+        if (bill) {
+          // An explicit bill record (even $0, e.g. deliberately zeroed out from the day
+          // view) always wins over the budget estimate below — it's a real recorded fact.
+          if (bill.billedAmount > 0) {
+            events.push({ label: card.name, amount: -bill.billedAmount, ccCardId: card.id });
+            balance -= bill.billedAmount;
+          }
         } else if (card.monthlyBudget && card.monthlyBudget > 0) {
           // Only fall back to budget if the bill month is on or after the card's opening month.
           // Before the card existed there's no statement, so no payment is due.
           const cardOpened = card.openedDate ? new Date(card.openedDate + 'T12:00:00') : null;
           const billDate = new Date(billYear, billMonth - 1, 1);
           if (!cardOpened || billDate >= new Date(cardOpened.getFullYear(), cardOpened.getMonth(), 1)) {
-            events.push({ label: `${card.name} (budget)`, amount: -card.monthlyBudget });
+            events.push({ label: `${card.name} (budget)`, amount: -card.monthlyBudget, ccCardId: card.id });
             balance -= card.monthlyBudget;
           }
         }
@@ -363,8 +444,7 @@ export function calculateDailyBalances(
     // Recurring payments (credit card related, monthly on dueDate)
     state.recurringPayments.forEach(r => {
       if (r.dueDate === day) {
-        events.push({ label: r.name, amount: -r.amount });
-        balance -= r.amount;
+        balance += applyEvent(events, overridesForDay, `recurring-${r.id}`, r.name, -r.amount);
       }
     });
 
@@ -374,24 +454,23 @@ export function calculateDailyBalances(
       // Rent ends at the house purchase date — ownership costs below replace it.
       if (re && re.purchaseDate !== '' && isRentCategory(t.category) && isOnOrAfterPurchase(re, year, month, day)) return;
       if (doesTransactionOccur(t, year, month, day)) {
-        events.push({ label: t.description || t.category, amount: t.amount });
+        events.push({ label: t.description || t.category, amount: t.amount, txId: t.id });
         balance += t.amount;
       }
     });
 
     // House costs, itemized so each line is visible in the day grid
     if (houseCosts && day === houseDay) {
-      const houseLines: [string, number][] = [
-        ['Mortgage (P&I)', mortgageActive ? houseCosts.mortgage : 0],
-        ['HOA', houseCosts.hoa],
-        ['Property Tax', houseCosts.propertyTax],
-        ['Home Insurance', houseCosts.insurance],
-        ['Home Maintenance', houseCosts.maintenance],
+      const houseLines: [string, string, number][] = [
+        ['house-mortgage', 'Mortgage (P&I)', mortgageActive ? houseCosts.mortgage : 0],
+        ['house-hoa', 'HOA', houseCosts.hoa],
+        ['house-propertytax', 'Property Tax', houseCosts.propertyTax],
+        ['house-insurance', 'Home Insurance', houseCosts.insurance],
+        ['house-maintenance', 'Home Maintenance', houseCosts.maintenance],
       ];
-      for (const [label, amount] of houseLines) {
+      for (const [sourceKey, label, amount] of houseLines) {
         if (amount <= 0) continue;
-        events.push({ label, amount: -amount });
-        balance -= amount;
+        balance += applyEvent(events, overridesForDay, sourceKey, label, -amount);
       }
     }
 
@@ -404,8 +483,7 @@ export function calculateDailyBalances(
       );
       if (pct > 0 && balance > 0 && !hasBrokerageTransaction) {
         const invest = Math.round(balance * pct * 100) / 100;
-        events.push({ label: 'Auto-Invest (Brokerage)', amount: -invest });
-        balance -= invest;
+        balance += applyEvent(events, overridesForDay, 'brokerage-autoinvest', 'Auto-Invest (Brokerage)', -invest);
       }
     }
 
@@ -519,6 +597,9 @@ export function calculateYearlySchedule(
     : null;
 
   for (let yr = fromYear; yr <= toYear; yr++) {
+    // Prorated per year — a partial first year of biweekly pay only banks a share
+    // of the full annual employer HSA deposit (see getHsaEmployerContribution).
+    const hsaEmployer = getHsaEmployerContribution(state, yr);
     const isFullyMonthly = !biweeklyStartDate || (biweeklyYear != null && yr < biweeklyYear);
 
     if (isFullyMonthly) {
@@ -533,8 +614,9 @@ export function calculateYearlySchedule(
       const annualGross = bds.reduce((s, b) => s + b.grossPay, 0);
       const employerMatch = yr < contrib401kStartYear ? 0 : ((payConfig.employerMatchPct ?? defaultEmployerMatchPct) / 100) * annualGross;
       result[yr] = {
-        trad401k, roth401k, hsa, rothIra, employerMatch,
-        investmentContribs: trad401k + roth401k + hsa + rothIra + employerMatch,
+        trad401k, roth401k, hsa, rothIra, employerMatch, hsaEmployer,
+        benefits: 0, // benefit premiums are deducted from biweekly checks only
+        investmentContribs: trad401k + roth401k + hsa + rothIra + employerMatch + hsaEmployer,
         netPay: bds.reduce((s, b) => s + b.netPay, 0),
         grossPay: annualGross,
         fica: bds.reduce((s, b) => s + (b.ficaWithheld ?? 0), 0),
@@ -554,6 +636,16 @@ export function calculateYearlySchedule(
         if (m >= checkCountFromMonth) checksFor401k += c;
         if (m < 7) checksFirst += c; else checksSecond += c;
       }
+
+      // The very first biweekly check may be partial (started mid-pay-period).
+      // Only the transition year contains it; count it fractionally for spreads.
+      const firstCheckDays = payConfig.firstCheckWorkDays ?? BIWEEKLY_DAYS_PER_CHECK;
+      const firstCheckFraction = Math.min(1, Math.max(0, firstCheckDays / BIWEEKLY_DAYS_PER_CHECK));
+      const biweeklyStartMonth = new Date(biweeklyStartDate! + 'T12:00:00').getMonth() + 1;
+      const hasPartialFirstCheck = biweeklyYear != null && yr === biweeklyYear && firstCheckFraction < 1;
+      const checksFor401kEff = hasPartialFirstCheck && biweeklyStartMonth >= checkCountFromMonth
+        ? checksFor401k - (1 - firstCheckFraction)
+        : checksFor401k;
 
       const limitHsa  = getContributionLimit(state, 'HSA', yr);
       // Employee eligibility runs off contrib401kFromMonth (checkCountFromMonth above),
@@ -575,12 +667,14 @@ export function calculateYearlySchedule(
       // added back onto trad401k/hsa below so the annual total doesn't drop it.
       const contributed401k = yr === fromYear ? getContributionsTotal(state, '401k', yr) : 0;
       const remaining401k = Math.max(0, targetAnnual401k - contributed401k);
-      const perCheck401kFirst  = checksFor401k > 0 ? Math.round(remaining401k * (checksFirst  / Math.max(checksFor401k, 1)) / Math.max(checksFirst,  1) * 100) / 100 : 0;
-      const perCheck401kSecond = checksFor401k > 0 ? Math.round(remaining401k * (checksSecond / Math.max(checksFor401k, 1)) / Math.max(checksSecond, 1) * 100) / 100 : 0;
+      const manualPerCheck401k = getManualTrad401kPerCheck(payConfig, yr);
+      const perCheck401kFirst  = manualPerCheck401k ?? (checksFor401k > 0 ? Math.round(remaining401k * (checksFirst  / Math.max(checksFor401kEff, 1)) / Math.max(checksFirst,  1) * 100) / 100 : 0);
+      const perCheck401kSecond = manualPerCheck401k ?? (checksFor401k > 0 ? Math.round(remaining401k * (checksSecond / Math.max(checksFor401kEff, 1)) / Math.max(checksSecond, 1) * 100) / 100 : 0);
 
       const contributedHsa = yr === fromYear ? getContributionsTotal(state, 'HSA', yr) : 0;
-      const remainingHsa = Math.max(0, limitHsa - contributedHsa);
-      const perCheckHsa = checksFor401k > 0 ? Math.round(remainingHsa / checksFor401k * 100) / 100 : 0;
+      // Employer HSA deposits count toward the IRS limit — withhold only what's left.
+      const remainingHsa = Math.max(0, limitHsa - hsaEmployer - contributedHsa);
+      const perCheckHsa = checksFor401k > 0 ? Math.round(remainingHsa / checksFor401kEff * 100) / 100 : 0;
 
       const annualGrossApprox = baseGross * BIWEEKLY_CHECKS_PER_YEAR;
       const employerMatchAnnual = yr < contrib401kStartYear ? 0 : ((payConfig.employerMatchPct ?? defaultEmployerMatchPct) / 100) * annualGrossApprox;
@@ -592,6 +686,28 @@ export function calculateYearlySchedule(
       let roth401k  = bdFirst.roth401k            * checksFirst + bdSecond.roth401k            * checksSecond;
       let hsa       = bdFirst.hsaContribution     * checksFirst + bdSecond.hsaContribution     * checksSecond + contributedHsa;
       let rothIra   = bdFirst.rothIraContribution * checksFirst + bdSecond.rothIraContribution * checksSecond;
+
+      // Swap one full check for the partial first check: fewer workdays, prorated
+      // per-check contributions, per-period withholding at the reduced gross.
+      const bdPartial = hasPartialFirstCheck
+        ? calculateBiweeklyBreakdown(
+            { ...payConfig, hourlyRate: biweeklyStartMonth < 7 ? rateFirst : rateSecond },
+            {
+              traditional401kPerCheck: Math.round((biweeklyStartMonth < 7 ? perCheck401kFirst : perCheck401kSecond) * firstCheckFraction * 100) / 100,
+              hsaPerCheck: Math.round(perCheckHsa * firstCheckFraction * 100) / 100,
+              workDays: firstCheckDays,
+            },
+            biweeklyStartMonth,
+            yr,
+          )
+        : null;
+      if (bdPartial) {
+        const bdFull = biweeklyStartMonth < 7 ? bdFirst : bdSecond;
+        trad401k += bdPartial.traditional401k     - bdFull.traditional401k;
+        roth401k  += bdPartial.roth401k            - bdFull.roth401k;
+        hsa       += bdPartial.hsaContribution     - bdFull.hsaContribution;
+        rothIra   += bdPartial.rothIraContribution - bdFull.rothIraContribution;
+      }
 
       // In a fully biweekly year (not the transition year), normalize annual
       // totals to BIWEEKLY_CHECKS_PER_YEAR so a 27-period year doesn't inflate
@@ -606,6 +722,7 @@ export function calculateYearlySchedule(
       let fica = 0;
       if (payConfig.biweeklyNetAmount) {
         netPay = payConfig.biweeklyNetAmount * totalChecks * normFactor;
+        if (hasPartialFirstCheck) netPay -= payConfig.biweeklyNetAmount * (1 - firstCheckFraction);
       } else {
         for (let m = 1; m <= 12; m++) {
           const checksInMonth = getBiweeklyDatesInMonth(biweeklyStartDate!, yr, m).length;
@@ -620,12 +737,17 @@ export function calculateYearlySchedule(
           );
           netPay += bd.netPay * checksInMonth;
           fica   += bd.ficaWithheld * checksInMonth;
+          if (bdPartial && m === biweeklyStartMonth) {
+            netPay += bdPartial.netPay       - bd.netPay;
+            fica   += bdPartial.ficaWithheld - bd.ficaWithheld;
+          }
         }
         netPay *= normFactor;
         fica   *= normFactor;
       }
 
       let grossPay = (grossFirst * checksFirst + grossSecond * checksSecond) * normFactor;
+      if (bdPartial) grossPay += bdPartial.grossPay - (biweeklyStartMonth < 7 ? grossFirst : grossSecond);
 
       if (biweeklyYear != null && yr === biweeklyYear) {
         const firstMonthly = payConfig.firstPayMonth ?? 1;
@@ -642,10 +764,16 @@ export function calculateYearlySchedule(
         }
       }
 
+      // Every biweekly check (including a partial first check) carries the full
+      // pre-tax benefits premium; mirrors the per-check netPay math above.
+      const benefits = (payConfig.benefitsPerCheck ?? 0) * totalChecks * normFactor;
+
       result[yr] = {
         trad401k, roth401k, hsa, rothIra,
         employerMatch: employerMatchAnnual,
-        investmentContribs: trad401k + roth401k + hsa + rothIra + employerMatchAnnual,
+        hsaEmployer,
+        benefits,
+        investmentContribs: trad401k + roth401k + hsa + rothIra + employerMatchAnnual + hsaEmployer,
         netPay,
         grossPay,
         fica,
@@ -659,17 +787,17 @@ export function calculateYearlySchedule(
  * Full-year tax summary for a single year, built on calculateYearlySchedule so it stays
  * correct whether the year is fully monthly, fully biweekly, or a mixed transition year.
  * Federal withholding is recovered as a residual: every per-period netPay in tax.ts equals
- * gross − trad401k − roth401k − hsa − rothIra − fedTax − fica, and that identity still holds
+ * gross − trad401k − roth401k − hsa − rothIra − benefits − fedTax − fica, and that identity still holds
  * once summed across the year, so there's no need to re-derive fedTax period by period here.
  */
 export function calculateAnnualTaxSummary(state: FinanceState, year: number): AnnualTaxSummary {
   const sched = calculateYearlySchedule(state, year, year)[year];
 
   const totalWithheld = Math.round(
-    (sched.grossPay - sched.trad401k - sched.roth401k - sched.hsa - sched.rothIra - sched.netPay - sched.fica) * 100
+    (sched.grossPay - sched.trad401k - sched.roth401k - sched.hsa - sched.rothIra - sched.benefits - sched.netPay - sched.fica) * 100
   ) / 100;
 
-  const taxableIncomeActual = Math.max(0, sched.grossPay - sched.trad401k - sched.hsa - getStandardDeduction(year));
+  const taxableIncomeActual = Math.max(0, sched.grossPay - sched.trad401k - sched.hsa - sched.benefits - getStandardDeduction(year));
   const taxOwedActual = calculateAnnualFederalTax(taxableIncomeActual, state.payConfig.filingStatus);
   const refund = Math.round((totalWithheld - taxOwedActual) * 100) / 100;
 
@@ -679,6 +807,7 @@ export function calculateAnnualTaxSummary(state: FinanceState, year: number): An
     annual401kRoth: sched.roth401k,
     annualHSA: sched.hsa,
     annualRothIRA: sched.rothIra,
+    annualBenefits: Math.round(sched.benefits * 100) / 100,
     totalWithheld,
     taxableIncomeActual: Math.round(taxableIncomeActual * 100) / 100,
     taxOwedActual: Math.round(taxOwedActual * 100) / 100,

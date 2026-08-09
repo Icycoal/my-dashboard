@@ -57,6 +57,34 @@ function portfolioToSnapshot(data: IBKRPortfolio): RothSnapshot {
   }
   const holdings = [...bySymbol.values()];
 
+  // Positions never include the cash balance — IBKR reports it in the account
+  // summary only. Without this line the uninvested cash silently drops out of
+  // the saved snapshot (and with it the All-Accounts portfolio and net worth).
+  let cash = 0;
+  for (const acct of Object.values(data.accounts)) {
+    const direct = acct.summary.totalcashvalue?.amount;
+    if (direct != null) { cash += direct; continue; }
+    // Fallback: net liquidation − market value of positions.
+    const nav = acct.summary.netliquidation?.amount;
+    if (nav != null) {
+      const posValue = acct.positions.reduce(
+        (sum, p) => sum + (p.mktValue ?? (p.position ?? 0) * (p.mktPrice ?? 0)), 0);
+      cash += nav - posValue;
+    }
+  }
+  if (Math.abs(cash) >= 0.01) {
+    holdings.push({
+      symbol:          'CASH',
+      description:     'Cash balance (IBKR)',
+      quantity:        cash,
+      lastPrice:       1,
+      currentValue:    cash,
+      costBasis:       cash, // cash has no gain/loss
+      gainLoss:        0,
+      gainLossPercent: 0,
+    });
+  }
+
   const totalValue     = holdings.reduce((s, h) => s + h.currentValue, 0);
   const totalCostBasis = holdings.reduce((s, h) => s + h.costBasis,    0);
 

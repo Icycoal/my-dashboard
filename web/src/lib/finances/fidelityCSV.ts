@@ -45,8 +45,15 @@ export function parseFidelityCSV(csvText: string): RothSnapshot {
     if (!symbol || /^(total|account)/i.test(symbol)) continue;
 
     const quantity = parseNum(cells[iQty] ?? '');
-    const lastPrice = parseNum(cells[iPrice] ?? '');
-    const currentValue = parseNum(cells[iValue] ?? '') || quantity * lastPrice;
+    let lastPrice = parseNum(cells[iPrice] ?? '');
+    let currentValue = parseNum(cells[iValue] ?? '') || quantity * lastPrice;
+    // Core-cash rows (SPAXX, FDRXX, FCASH, …) sometimes ship with a blank
+    // price/value — the quantity IS the dollar amount ($1.00/share). Don't let
+    // the cash parse as $0 and silently drop out of the portfolio.
+    if (currentValue === 0 && quantity > 0 && lastPrice === 0 && isCashSymbol(symbol)) {
+      lastPrice = 1;
+      currentValue = quantity;
+    }
     const costBasis = parseNum(cells[iCost] ?? '');
     const gainLoss = iGainLoss !== -1 ? parseNum(cells[iGainLoss] ?? '') : currentValue - costBasis;
     const gainLossPercent = iGainPct !== -1 ? parseNum(cells[iGainPct] ?? '') : (costBasis ? (gainLoss / costBasis) * 100 : 0);
@@ -77,6 +84,12 @@ export function parseFidelityCSV(csvText: string): RothSnapshot {
     totalCostBasis,
     totalGainLoss,
   };
+}
+
+// Fidelity core/money-market positions priced at a fixed $1.00 NAV.
+const CASH_SYMBOLS = new Set(['SPAXX', 'FCASH', 'FDRXX', 'FZFXX', 'CORE', 'CASH']);
+function isCashSymbol(symbol: string): boolean {
+  return CASH_SYMBOLS.has(symbol.replace(/\*+$/, '').toUpperCase());
 }
 
 function findGainLossCol(headers: string[]): number {

@@ -25,7 +25,13 @@ function buildAppSettings(): AppSettings {
     defaultAppreciationRatePct: byKey["finances.default_appreciation_rate_pct"] as number,
     birthYear:                  byKey["finances.birth_year"] as number,
     birthMonth:                 byKey["finances.birth_month"] as number,
+    // Seeded on next boot for existing DBs — default to the 1st until then.
+    birthDay:                   (byKey["finances.birth_day"] as number | undefined) ?? 1,
     budgetWarningThresholdPct:  byKey["finances.budget_warning_threshold_pct"] as number,
+    // Seeded on next boot for existing DBs — fall back to 0 (auto age-26 switch) until then.
+    hsaIndividualFromYear:      (byKey["finances.hsa_individual_from_year"] as number | undefined) ?? 0,
+    hsaIndividualFromMonth:     (byKey["finances.hsa_individual_from_month"] as number | undefined) ?? 1,
+    hsaEmployerAnnual:          (byKey["finances.hsa_employer_annual"] as number | undefined) ?? 0,
   };
 
   const tax: TaxSettings = {

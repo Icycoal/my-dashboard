@@ -5,6 +5,7 @@ import { calculateForwardBalances, getBiweeklyContribAmounts } from '@/lib/finan
 import { computeMilestoneYear } from '@/lib/finances/useMilestoneYear';
 import { getMonthlyNetPay, calculateBiweeklyPaycheckNet, getNextBiweeklyDate } from '@/lib/finances/tax';
 import { getPlannedMonthlyContribution } from '@/lib/finances/contributions';
+import { settingsVersion } from '@/lib/clientSettings';
 import SummaryCard from '@/components/finances/common/SummaryCard';
 import DayByDayGrid from './DayByDayGrid';
 import PaySection from './PaySection';
@@ -37,11 +38,16 @@ export default function CashFlowDashboard() {
   const currentMonth = new Date().getMonth() + 1;
   const currentDay = new Date().getDate();
 
-  const milestoneYear = useMemo(() => computeMilestoneYear(state, currentYear), [state, currentYear]);
+  // settingsVersion() deps: both calculations read settings via the module singleton,
+  // which lands after first render — without it these memos keep results computed
+  // from DEFAULT_FINANCE.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const milestoneYear = useMemo(() => computeMilestoneYear(state, currentYear), [state, currentYear, settingsVersion()]);
 
   const { dailyBalances: balanceMap, yearlyBrokerage } = useMemo(
     () => calculateForwardBalances(state, year, 12),
-    [state, year]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state, year, settingsVersion()]
   );
   const currentKey = `${year}-${String(currentMonth).padStart(2, '0')}`;
   const currentEntries = balanceMap.get(currentKey);

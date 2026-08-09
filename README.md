@@ -3,7 +3,7 @@
 Personal health & finances dashboard: workouts, calories, and weight tracking, plus a full finances suite — cash flow, budgets, credit cards, net worth projections, Roth/401k contributions, and Plaid-linked accounts.
 
 ## Structure
-- `backend/` — Vapor (Swift) REST API (port 8080)
+- `backend/` — Rust (axum) REST API (port 8080)
 - `web/` — Next.js web app (port 3000)
 - `ios/` — SwiftUI iOS app
 
@@ -15,7 +15,7 @@ Three ways to run it — pick whichever fits you:
 |---|---|---|
 | 🐳 [Docker](#-docker-easiest) | Docker Desktop only | `docker compose up` |
 | 🤖 [AI-assisted](#-ai-assisted-setup) | Claude Code or Antigravity | *"set up the dashboard for me"* |
-| 🛠️ [Native](#%EF%B8%8F-native-setup-swift--node) | Swift 5.9+, Node 18+ | `./start.sh` |
+| 🛠️ [Native](#%EF%B8%8F-native-setup-rust--node) | Rust (rustup), Node 18+ | `./start.sh` |
 
 ### 🐳 Docker (easiest)
 
@@ -32,7 +32,7 @@ The first build takes a few minutes. When it settles, open http://localhost:3000
 
 On macOS/Linux, `./start.sh --docker` does the same but also generates a random JWT secret in `backend/.env` for you.
 
-Plaid keys are optional — the app runs without them, only bank linking is disabled. Add them to `backend/.env` any time (see [Native setup](#%EF%B8%8F-native-setup-swift--node), step 2) and restart.
+Plaid keys are optional — the app runs without them, only bank linking is disabled. Add them to `backend/.env` any time (see [Native setup](#%EF%B8%8F-native-setup-rust--node), step 2) and restart.
 
 ### 🤖 AI-assisted setup
 
@@ -56,9 +56,9 @@ Then say: *"set up the dashboard for me"* (the bundled `/setup` skill kicks in).
 
 Either way, the agent will ask you for your personal values (birthday, pay details, Plaid keys) as it goes.
 
-### 🛠️ Native setup (Swift + Node)
+### 🛠️ Native setup (Rust + Node)
 
-Requires Swift 5.9+ (macOS: `xcode-select --install`) and Node 18+.
+Requires the Rust toolchain (install via [rustup.rs](https://rustup.rs)) and Node 18+.
 
 1. **Run everything**:
 
@@ -66,7 +66,7 @@ Requires Swift 5.9+ (macOS: `xcode-select --install`) and Node 18+.
    ./start.sh
    ```
 
-   On first run this creates `backend/.env` with a generated JWT secret, installs web dependencies, builds both apps (the Swift build takes several minutes the first time), and starts the Vapor backend on port 8080 plus the Next.js app on port 3000. Stop with `./stop.sh` (or Ctrl-C). If Swift or Node are missing, it tells you what to install — or falls back to Docker if you have it.
+   On first run this creates `backend/.env` with a generated JWT secret, installs web dependencies, builds both apps (the Rust build takes a few minutes the first time), and starts the Rust backend on port 8080 plus the Next.js app on port 3000. Stop with `./stop.sh` (or Ctrl-C). If Rust or Node are missing, it tells you what to install — or falls back to Docker if you have it.
 
 2. **(Optional) Add Plaid keys** to `backend/.env` to enable bank linking: `PLAID_CLIENT_ID` / `PLAID_SECRET` from the [Plaid dashboard](https://dashboard.plaid.com/developers/keys) (free sandbox tier works). Restart after editing.
 

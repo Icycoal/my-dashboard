@@ -32,6 +32,22 @@ export interface Paycheck {
   amount: number;
 }
 
+/**
+ * A single-day exception to a formula-driven calendar event (auto paycheck, house
+ * costs, recurring payment, brokerage auto-invest). Lets one occurrence be amount-
+ * overridden or skipped without touching the underlying schedule/config that
+ * generates every other occurrence. Matched to an event by (year, month, day, sourceKey).
+ */
+export interface DayOverride {
+  id: string;
+  year: number;
+  month: number;
+  day: number;
+  sourceKey: string;
+  amount?: number; // overridden signed amount; ignored when skip is true
+  skip: boolean;
+}
+
 export type RecurrenceType = 'once' | 'weekly' | 'monthly' | 'annually';
 
 export interface Transaction {
@@ -79,14 +95,17 @@ export interface PayConfig {
   fixedMonthlyGross?: number;      // salaried gross per paycheck, used when >= fixedGrossFromPayMonth
   fixedGrossFromPayMonth?: number; // 1–12: first pay month where salary applies
   biweeklyStartDate?: string;      // ISO "YYYY-MM-DD" of first biweekly paycheck; enables biweekly schedule from that date
+  firstCheckWorkDays?: number;     // workdays covered by the very first biweekly check (1–9) when starting mid-pay-period; default 10 (full check)
   biweeklyNetAmount?: number;      // take-home per biweekly check; when set, used directly instead of computing from gross
   firstPayMonth?: number;          // 1–12: first pay month to show in the monthly table (default 1)
   annualRaisePct?: number;         // e.g. 3 for 3% raise each July
   raiseStartYear?: number;         // year of first raise (raise applies every July from this year on)
   salaryByYear?: Record<string, number>; // annual gross salary override per year; keys are year strings e.g. "2028"; looked up as most-recent entry ≤ current year
   employeeContrib401kPct?: number; // e.g. 6 for 6% of gross; when set, overrides traditional401k dollar amount
+  manualTrad401kPerCheckByYear?: Record<string, number>; // fixed $ per biweekly check, overriding the %-of-gross auto calculation; keys are year strings e.g. "2028"; looked up as most-recent entry ≤ current year (so setting a year carries forward until a later year overrides it)
   employerMatchPct?: number;       // e.g. 3 for 3% employer match (free money, doesn't reduce net pay)
   ficaStartDate?: string;          // ISO "YYYY-MM-DD"; Social Security + Medicare withheld from paychecks on/after this date
+  benefitsPerCheck?: number;       // pre-tax benefit premiums (medical/HDHP, dental, vision) per biweekly check; Section 125 — reduces federal taxable income AND FICA wages; biweekly checks only
 }
 
 export interface Holiday {
@@ -224,9 +243,11 @@ export interface Contribution {
 export interface YearlyPaySchedule {
   trad401k: number;
   roth401k: number;
-  hsa: number;
+  hsa: number;       // employee payroll/lump-sum HSA money only
   rothIra: number;
   employerMatch: number;
+  hsaEmployer: number; // employer HSA deposit — free money: in investmentContribs, not in pay/tax math
+  benefits: number;    // pre-tax benefit premiums (medical etc.) — reduces net pay and taxable income; not an investment
   investmentContribs: number;
   netPay: number;
   grossPay: number;
@@ -255,6 +276,7 @@ export interface FinanceState {
   realEstate?: RealEstateConfig;
   spendBudgetOverride?: number; // optional manual monthly spend budget; when set (>0) replaces the sum of card budgets
   brokerageMonthlyPct?: number; // 0–1: fraction of end-of-month balance to auto-invest; 0 = disabled
+  dayOverrides: DayOverride[];
 }
 
 export type FinanceAction =
@@ -263,12 +285,17 @@ export type FinanceAction =
   | { type: 'EDIT_CARD'; card: CreditCard }
   | { type: 'DELETE_CARD'; cardId: string }
   | { type: 'SET_BILL'; bill: MonthlyBill }
+  | { type: 'DELETE_BILL'; cardId: string; year: number; month: number }
   | { type: 'ADD_RECURRING'; payment: RecurringPayment }
   | { type: 'DELETE_RECURRING'; id: string }
   | { type: 'ADD_PAYCHECK'; paycheck: Paycheck }
+  | { type: 'UPDATE_PAYCHECK'; paycheck: Paycheck }
   | { type: 'DELETE_PAYCHECK'; id: string }
   | { type: 'ADD_TRANSACTION'; transaction: Transaction }
+  | { type: 'UPDATE_TRANSACTION'; transaction: Transaction }
   | { type: 'DELETE_TRANSACTION'; id: string }
+  | { type: 'SET_DAY_OVERRIDE'; override: DayOverride }
+  | { type: 'DELETE_DAY_OVERRIDE'; id: string }
   | { type: 'SET_CURRENT_BALANCE'; balance: number; date: string }
   | { type: 'SET_PAY_CONFIG'; config: PayConfig }
   | { type: 'ADD_HOLIDAY'; holiday: Holiday }
@@ -338,7 +365,11 @@ export interface FinanceSettings {
   defaultAppreciationRatePct: number;
   birthYear: number;
   birthMonth: number; // 1–12; used with birthYear to prorate the HSA family→individual limit switch at age 26
+  birthDay: number;   // 1–31; used with birthMonth/birthYear for exact age at projected milestone dates
   budgetWarningThresholdPct: number;
+  hsaIndividualFromYear: number; // first year the HSA uses the individual (self-only) limit due to a plan change; 0 = automatic age-26 switch
+  hsaIndividualFromMonth: number; // 1–12; first month whose 1st falls under individual coverage — the switch year is prorated by month
+  hsaEmployerAnnual: number; // employer HSA contribution per year ($); counts toward the IRS limit but never comes out of pay
 }
 
 export interface AlgorithmConfig {

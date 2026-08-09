@@ -23,7 +23,11 @@ const DEFAULT_FINANCE: FinanceSettings = {
   defaultAppreciationRatePct: 3,
   birthYear: 2000,
   birthMonth: 1,
+  birthDay: 1,
   budgetWarningThresholdPct: 80,
+  hsaIndividualFromYear: 0, // 0 = automatic age-26 switch
+  hsaIndividualFromMonth: 1,
+  hsaEmployerAnnual: 0,
 };
 
 const DEFAULT_BRACKETS_SINGLE: TaxBracket[] = [
@@ -92,9 +96,17 @@ const DEFAULT_ALGORITHM: AlgorithmConfig = {
 };
 
 let _settings: AppSettings | null = null;
+let _version = 0;
 
 export function initClientSettings(s: AppSettings): void {
   _settings = s;
+  _version++;
+}
+
+/** Bumps when settings load/change — include in useMemo deps that read settings
+ *  via the module singleton, so memoized results don't keep stale defaults. */
+export function settingsVersion(): number {
+  return _version;
 }
 
 export function getClientAppSettings(): AppSettings | null {

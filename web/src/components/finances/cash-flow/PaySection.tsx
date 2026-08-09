@@ -4,7 +4,7 @@ import { formatCurrency, MONTH_NAMES } from '@/lib/finances/formatters';
 import { calculateMonthlyPaycheck, calculateAnnualFederalTax, getStandardDeduction, workMonthFor, calculateBiweeklyBreakdown, getBiweeklyDatesInMonth, getEffectiveHourlyRate } from '@/lib/finances/tax';
 import { getPlannedMonthlyContribution, getContributionLimit, getContributionsTotal } from '@/lib/finances/contributions';
 import { getBiweeklyContribAmounts, calculateAnnualTaxSummary } from '@/lib/finances/calculations';
-import { financeSettings } from '@/lib/clientSettings';
+import { financeSettings, settingsVersion } from '@/lib/clientSettings';
 import Modal from '@/components/finances/common/Modal';
 
 const inputClass = 'mt-1.5 w-full rounded-lg border border-white/[0.08] bg-gray-950/60 px-3.5 py-2 text-sm text-gray-100 placeholder:text-gray-600 transition-colors focus:border-white/20 focus:outline-none focus:ring-2 focus:ring-white/5';
@@ -32,8 +32,10 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
   const [employeeContrib401kPctInput, setEmployeeContrib401kPctInput] = useState((payConfig.employeeContrib401kPct ?? defaultEmployee401kPct).toString());
   const [employerMatchPctInput, setEmployerMatchPctInput] = useState((payConfig.employerMatchPct ?? defaultEmployerMatchPct).toString());
   const [biweeklyStartDateInput, setBiweeklyStartDateInput] = useState(payConfig.biweeklyStartDate ?? '');
+  const [firstCheckWorkDaysInput, setFirstCheckWorkDaysInput] = useState((payConfig.firstCheckWorkDays ?? '').toString());
   const [biweeklyNetAmountInput, setBiweeklyNetAmountInput] = useState((payConfig.biweeklyNetAmount ?? '').toString());
   const [ficaStartDateInput, setFicaStartDateInput] = useState(payConfig.ficaStartDate ?? '');
+  const [benefitsInput, setBenefitsInput] = useState((payConfig.benefitsPerCheck ?? '').toString());
   const [trad401kInput, setTrad401kInput] = useState((payConfig.traditional401k ?? 0).toString());
   const [roth401kInput, setRoth401kInput] = useState((payConfig.roth401k ?? 0).toString());
   const [hsaInput, setHsaInput] = useState((payConfig.hsaMonthly ?? 0).toString());
@@ -41,15 +43,27 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
 
   // Local state for inline chip inputs — allows free typing without reset-on-clear bug.
   // useEffect only syncs back when the stored value genuinely differs (e.g. modal saved a new value).
-  const [chipTradValue, setChipTradValue] = useState((payConfig.traditional401k ?? 0).toString());
+  const explicitTradForYear = payConfig.manualTrad401kPerCheckByYear?.[String(year)];
+  const [chipTradValue, setChipTradValue] = useState((explicitTradForYear ?? '').toString());
   const [chipHsaValue, setChipHsaValue] = useState((payConfig.hsaMonthly ?? 0).toString());
   const [chipRothIraValue, setChipRothIraValue] = useState((payConfig.rothIraMonthly ?? 0).toString());
 
   useEffect(() => {
-    if ((parseFloat(chipTradValue) || 0) !== (payConfig.traditional401k ?? 0))
-      setChipTradValue((payConfig.traditional401k ?? 0).toString());
+    const current = chipTradValue === '' ? undefined : (parseFloat(chipTradValue) || 0);
+    if (current !== explicitTradForYear)
+      setChipTradValue(explicitTradForYear != null ? explicitTradForYear.toString() : '');
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [payConfig.traditional401k]);
+  }, [explicitTradForYear, year]);
+
+  // Setting a year's override carries it forward to every later year until a newer
+  // entry overrides it (same "most-recent entry ≤ year" convention as salaryByYear).
+  // Clearing removes just this year's entry — earlier years' overrides still apply.
+  function setManualTrad401kForYear(value: number | undefined) {
+    const map = { ...(payConfig.manualTrad401kPerCheckByYear ?? {}) };
+    if (value == null) delete map[String(year)];
+    else map[String(year)] = value;
+    updateField({ manualTrad401kPerCheckByYear: Object.keys(map).length > 0 ? map : undefined });
+  }
   useEffect(() => {
     if ((parseFloat(chipHsaValue) || 0) !== (payConfig.hsaMonthly ?? 0))
       setChipHsaValue((payConfig.hsaMonthly ?? 0).toString());
@@ -79,8 +93,13 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
         employeeContrib401kPct: parseFloat(employeeContrib401kPctInput) || undefined,
         employerMatchPct: parseFloat(employerMatchPctInput) || undefined,
         biweeklyStartDate: biweeklyStartDateInput || undefined,
+        firstCheckWorkDays: (() => {
+          const v = parseInt(firstCheckWorkDaysInput);
+          return v >= 1 && v <= 9 ? v : undefined; // 10+ = full check = unset
+        })(),
         biweeklyNetAmount: parseFloat(biweeklyNetAmountInput) || undefined,
         ficaStartDate: ficaStartDateInput || undefined,
+        benefitsPerCheck: parseFloat(benefitsInput) || undefined,
         traditional401k: parseFloat(trad401kInput) || 0,
         roth401k: parseFloat(roth401kInput) || 0,
         hsaMonthly: parseFloat(hsaInput) || 0,
@@ -142,13 +161,18 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
     annualHsa: autoAnnualHsa,
   } = useMemo(
     () => getBiweeklyContribAmounts(state, year),
-    [state, year],
+    // settingsVersion(): getBiweeklyContribAmounts reads settings via the module
+    // singleton, which lands after first render — without this dep the memo keeps
+    // amounts computed from DEFAULT_FINANCE.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state, year, settingsVersion()],
   );
 
   const hasTrad401k = (payConfig.traditional401k ?? 0) > 0 || auto401kPerCheck > 0 || autoAnnual401k > 0;
   const hasRoth401k = (payConfig.roth401k ?? 0) > 0 && !payConfig.biweeklyStartDate;
   const hasHSA = (payConfig.hsaMonthly ?? 0) > 0 || plannedHsa > 0 || autoHsaPerCheck > 0 || autoAnnualHsa > 0;
   const hasRothIRA = (payConfig.rothIraMonthly ?? 0) > 0;
+  const hasBenefits = (payConfig.benefitsPerCheck ?? 0) > 0;
 
   // For the biweekly card, pass the FICA start month so the per-check breakdown reflects FICA
   // once it applies. When FICA starts mid-year, show the post-FICA check (more informative).
@@ -186,10 +210,11 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
   const yearlyHSA           = autoAnnualHsa;
   const yearlyRothIRA       = (payConfig.rothIraMonthly ?? 0) * 12;
   const yearlyRoth401k      = biweeklyBD ? biweeklyBD.roth401k * numChecksWithin401k : 0;
-  const yearlyTaxable       = Math.max(0, yearlyGross - yearlyTrad401k - yearlyHSA - getStandardDeduction(year));
+  const yearlyBenefits      = biweeklyBD ? biweeklyBD.benefits * 26 : 0;
+  const yearlyTaxable       = Math.max(0, yearlyGross - yearlyTrad401k - yearlyHSA - yearlyBenefits - getStandardDeduction(year));
   const yearlyFederalTax    = calculateAnnualFederalTax(yearlyTaxable, payConfig.filingStatus);
   const yearlyFica          = biweeklyBD ? biweeklyBD.ficaWithheld * numChecksWithin401k : 0;
-  const yearlyNetPay        = yearlyGross - yearlyTrad401k - yearlyRoth401k - yearlyHSA - yearlyRothIRA - yearlyFederalTax - yearlyFica;
+  const yearlyNetPay        = yearlyGross - yearlyTrad401k - yearlyRoth401k - yearlyHSA - yearlyRothIRA - yearlyBenefits - yearlyFederalTax - yearlyFica;
   const yearlyEmployerMatch  = year < contrib401kStartYear ? 0 : ((payConfig.employerMatchPct ?? defaultEmployerMatchPct) / 100) * yearlyGross;
   const yearlyTotalEarnings = yearlyNetPay + yearlyTrad401k + yearlyRoth401k + yearlyHSA + yearlyRothIRA + yearlyEmployerMatch;
 
@@ -205,10 +230,23 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
           <p className="mt-0.5 text-[11px] text-gray-600">Row = paycheck month. Values reflect prior month&apos;s work.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className={chipLabelClass}>
+          <label className={chipLabelClass} title={`Leave blank to auto-calculate from Employee 401k % and the annual limit. Setting a value for ${year} carries forward to later years until a later year is set.`}>
             <span className="font-medium text-gray-300">Trad 401k</span>
-            <span className="text-sm tabular-nums text-gray-200">{formatCurrency(auto401kPerCheck)}/check</span>
-            <span className="text-[10px] text-gray-600">from</span>
+            <span className="text-gray-500">$</span>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={chipTradValue}
+              onChange={e => {
+                setChipTradValue(e.target.value);
+                setManualTrad401kForYear(e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0));
+              }}
+              onBlur={e => setManualTrad401kForYear(e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0))}
+              placeholder={auto401kPerCheck.toFixed(2)}
+              className={chipInputClass}
+            />
+            <span className="text-[10px] text-gray-600">/check from</span>
             <select
               value={payConfig.contrib401kFromMonth ?? 1}
               onChange={e => updateField({ contrib401kFromMonth: parseInt(e.target.value) })}
@@ -218,7 +256,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
                 <option key={i} value={i + 1}>{name.slice(0, 3)}</option>
               ))}
             </select>
-          </div>
+          </label>
           <div className={chipLabelClass}>
             <span className="font-medium text-gray-300">HSA</span>
             <span className="text-sm tabular-nums text-gray-200">{formatCurrency(autoHsaPerCheck)}/check</span>
@@ -269,6 +307,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               setBiweeklyStartDateInput(payConfig.biweeklyStartDate ?? '');
               setBiweeklyNetAmountInput((payConfig.biweeklyNetAmount ?? '').toString());
               setFicaStartDateInput(payConfig.ficaStartDate ?? '');
+              setBenefitsInput((payConfig.benefitsPerCheck ?? '').toString());
               setShowConfig(true);
             }}
             className="rounded-lg border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-gray-300 transition-colors hover:bg-white/5 hover:text-gray-100"
@@ -296,6 +335,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
                 {hasHSA && <th className={thClass}>HSA</th>}
                 {hasRoth401k && <th className={thClass}>Roth 401k</th>}
                 {hasRothIRA && <th className={thClass}>Roth IRA</th>}
+                {hasBenefits && <th className={thClass} title="Pre-tax benefit premiums (medical/HDHP etc.) — biweekly checks only">Benefits</th>}
                 <th className={thClass}>Fed Tax</th>
                 {hasFica && <th className={thClass} title="Social Security + Medicare">FICA</th>}
                 <th className={thClass}>Net Pay</th>
@@ -357,6 +397,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
                         {b.rothIraContribution > 0 ? `−${formatCurrency(b.rothIraContribution)}` : '—'}
                       </td>
                     )}
+                    {hasBenefits && <td className={`${tdClass} text-gray-600`}>—</td>}
                     <td className={`${tdClass} text-red-400`}>−{formatCurrency(b.federalTaxWithheld)}</td>
                     {hasFica && (
                       <td className={`${tdClass} text-red-400`}>
@@ -390,6 +431,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
                   {hasHSA && <td className={`${tdClass} text-gray-300`}>−{formatCurrency(totalHSA)}</td>}
                   {hasRoth401k && <td className={`${tdClass} text-gray-300`}>−{formatCurrency(totalRoth)}</td>}
                   {hasRothIRA && <td className={`${tdClass} text-gray-300`}>−{formatCurrency(totalRothIRA)}</td>}
+                  {hasBenefits && <td className={`${tdClass} text-gray-600`}>—</td>}
                   <td className={`${tdClass} text-red-400`}>−{formatCurrency(totalTax)}</td>
                   {hasFica && <td className={`${tdClass} text-red-400`}>−{formatCurrency(totalFica)}</td>}
                   <td className={`${tdClass} font-semibold text-gray-50`}>{formatCurrency(totalNet)}</td>
@@ -418,6 +460,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
                     {hasHSA && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(biweeklyBD.hsaContribution)}</td>}
                     {hasRoth401k && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(biweeklyBD.roth401k)}</td>}
                     {hasRothIRA && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(biweeklyBD.rothIraContribution)}</td>}
+                    {hasBenefits && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(biweeklyBD.benefits)}</td>}
                     <td className={`${tdClass} text-red-400`}>−{formatCurrency(biweeklyBD.federalTaxWithheld)}</td>
                     {hasFica && (
                       <td className={`${tdClass} text-red-400`}>
@@ -444,6 +487,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
                     {hasHSA && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(yearlyHSA)}</td>}
                     {hasRoth401k && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(yearlyRoth401k)}</td>}
                     {hasRothIRA && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(yearlyRothIRA)}</td>}
+                    {hasBenefits && <td className={`${tdClass} text-gray-400`}>−{formatCurrency(yearlyBenefits)}</td>}
                     <td className={`${tdClass} text-red-400`}>−{formatCurrency(yearlyFederalTax)}</td>
                     {hasFica && (
                       <td className={`${tdClass} text-red-400`}>
@@ -611,6 +655,22 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               </p>
             </div>
             <div>
+              <label className={labelClass}>First Check Workdays</label>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                step="1"
+                value={firstCheckWorkDaysInput}
+                onChange={e => setFirstCheckWorkDaysInput(e.target.value)}
+                placeholder="10 (full check)"
+                className={inputClass}
+              />
+              <p className="mt-1 text-[10px] text-gray-600">
+                Workdays the very first biweekly check covers when you start mid-pay-period (e.g. 5 if it pays one week). All later checks are full 10-day checks.
+              </p>
+            </div>
+            <div>
               <label className={labelClass}>Fixed Take-Home Per Check ($)</label>
               <input
                 type="number"
@@ -634,6 +694,21 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               />
               <p className="mt-1 text-[10px] text-gray-600">
                 Social Security (6.2%) + Medicare (1.45%) withheld from paychecks on or after this date. Leave blank if exempt.
+              </p>
+            </div>
+            <div>
+              <label className={labelClass}>Benefits Per Check ($)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={benefitsInput}
+                onChange={e => setBenefitsInput(e.target.value)}
+                placeholder="e.g. 52"
+                className={inputClass}
+              />
+              <p className="mt-1 text-[10px] text-gray-600">
+                Pre-tax benefit premiums (medical/HDHP, dental, vision) deducted from each biweekly check. Reduces federal taxable income and FICA wages. Exact amount is on your paystub.
               </p>
             </div>
           </div>

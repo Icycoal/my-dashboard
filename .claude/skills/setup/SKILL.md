@@ -12,11 +12,11 @@ Walk the user through a complete first-run setup. Do the mechanical steps yourse
 Check and report before starting:
 
 ```bash
-swift --version   # Swift 5.9+ (macOS: comes with Xcode command line tools)
+cargo --version   # Rust toolchain (install via https://rustup.rs)
 node --version    # Node 18+
 ```
 
-If Swift or Node are missing, use Docker instead: `./start.sh --docker` (or `docker compose up` after step 2). The rest of this guide is identical either way — data then lives in Docker volumes instead of local files.
+If Rust or Node are missing, use Docker instead: `./start.sh --docker` (or `docker compose up` after step 2). The rest of this guide is identical either way — data then lives in Docker volumes instead of local files.
 
 ## 2. Backend env — `backend/.env`
 
@@ -56,7 +56,7 @@ Optional: `cp web/.env.local.example web/.env.local` and add a `CLAUDE_CODE_OAUT
 ./start.sh   # from the repo root
 ```
 
-First run compiles the Swift backend (several minutes) and builds Next.js. Ready when:
+First run compiles the Rust backend (a few minutes) and builds Next.js. Ready when:
 - backend: `curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' -d '{}'` returns `401`
 - web: http://localhost:3000 loads
 
@@ -82,6 +82,7 @@ All settings are edited in the UI at **http://localhost:3000/admin/settings** (g
 | `finances.contrib_401k_start_year` | First year the user is 401k-eligible |
 | `finances.last_monthly_pay_year` / `_month` / `finances.monthly_pay_day` | Only relevant if the user is paid monthly for a while before switching to biweekly; otherwise set year/month in the past |
 | `finances.default_employee_401k_pct` / `_employer_match_pct` | Their plan's percentages |
+| `finances.hsa_employer_annual` | Annual employer HSA deposit in $ (0 if none) — counts toward the IRS limit, so auto payroll HSA withholding leaves room for it |
 | `finances.hysa_savings_rate` | Their savings account APY as a decimal (0.04 = 4%) |
 | `finances.surplus_brokerage_ratio` / `_savings_ratio` | How monthly surplus is auto-split in projections (must sum to 1) |
 
@@ -102,8 +103,8 @@ In **Finances → Cash Flow**, the pay section configures the paycheck engine: h
 
 ## Troubleshooting
 
-- **Port in use**: `./stop.sh` kills both services (3000 = Next, 8080 = Vapor).
-- **Swift build errors**: needs full Xcode or CLT on macOS; on Linux, Swift 5.9+ toolchain.
+- **Port in use**: `./stop.sh` kills both services (3000 = Next, 8080 = backend).
+- **Rust build errors**: install the toolchain with rustup (https://rustup.rs); no Xcode needed.
 - **`next start` standalone warning** in logs: harmless for local use.
 - **401 on everything after login**: JWT secret changed after registering — tokens are invalidated, log in again.
 - **Settings changes not showing**: the web app fetches settings on page load — hard-refresh the browser.

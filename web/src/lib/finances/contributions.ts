@@ -1,6 +1,37 @@
 import type { AccountType, FinanceState } from '@/lib/finances-types';
-import { MS_PER_DAY } from './constants';
+import { MS_PER_DAY, BIWEEKLY_CHECKS_PER_YEAR, BIWEEKLY_DAYS_PER_CHECK } from './constants';
+import { getBiweeklyDatesInMonth } from './tax';
 import { contribSettings, financeSettings } from '@/lib/clientSettings';
+
+/**
+ * Employer HSA deposits land per (biweekly) paycheck, so a year where biweekly pay
+ * only started partway through only banks a prorated share of `hsaEmployerAnnual` —
+ * not the full amount. `hsaEmployerAnnual` represents a full 26-check year; years
+ * before biweekly pay starts get 0, the transition year gets its actual check count
+ * (including a fractional first check), and every full year after gets the whole amount.
+ */
+export function getHsaEmployerContribution(state: FinanceState, year: number): number {
+  const annual = financeSettings().hsaEmployerAnnual ?? 0;
+  if (annual <= 0) return 0;
+
+  const { payConfig } = state;
+  if (!payConfig.biweeklyStartDate) return annual;
+
+  const biweeklyStartYear = new Date(payConfig.biweeklyStartDate + 'T12:00:00').getFullYear();
+  if (year < biweeklyStartYear) return 0;
+
+  let numChecks = 0;
+  for (let m = 1; m <= 12; m++) {
+    numChecks += getBiweeklyDatesInMonth(payConfig.biweeklyStartDate, year, m).length;
+  }
+  const firstCheckFraction = Math.min(1, Math.max(0,
+    (payConfig.firstCheckWorkDays ?? BIWEEKLY_DAYS_PER_CHECK) / BIWEEKLY_DAYS_PER_CHECK));
+  if (year === biweeklyStartYear && firstCheckFraction < 1) {
+    numChecks -= 1 - firstCheckFraction;
+  }
+
+  return Math.round(annual * (numChecks / BIWEEKLY_CHECKS_PER_YEAR) * 100) / 100;
+}
 
 function lookupLimit(limits: Record<number, number>, year: number): number {
   if (limits[year] != null) return limits[year];
@@ -19,7 +50,24 @@ function lookupLimit(limits: Record<number, number>, year: number): number {
  */
 function getHsaLimit(year: number): number {
   const cs = contribSettings();
-  const { birthYear, birthMonth } = financeSettings();
+  const { birthYear, birthMonth, hsaIndividualFromYear, hsaIndividualFromMonth } = financeSettings();
+
+  // Explicit plan change (e.g. left the family plan early): individual limit
+  // from this year/month on. 0 = not set, fall through to the automatic
+  // age-26 switch below. The transition year is prorated the IRS way: the
+  // coverage type on the 1st of each month determines that month's slice,
+  // so fromMonth = first month whose 1st falls under individual coverage.
+  if (hsaIndividualFromYear > 0 && year >= hsaIndividualFromYear) {
+    const fromMonth = year === hsaIndividualFromYear
+      ? Math.min(12, Math.max(1, hsaIndividualFromMonth || 1))
+      : 1;
+    const individualLimit = lookupLimit(cs.hsaLimitsIndividual, year);
+    if (fromMonth <= 1) return individualLimit;
+    const monthsFamily = fromMonth - 1;
+    const familyLimit = lookupLimit(cs.hsaLimits, year);
+    return Math.round((monthsFamily * familyLimit + (12 - monthsFamily) * individualLimit) / 12 * 100) / 100;
+  }
+
   const turn26Year = birthYear + 26;
 
   if (year < turn26Year) return lookupLimit(cs.hsaLimits, year);
@@ -91,7 +139,10 @@ export function getPlannedMonthlyContribution(
   const limit = getContributionLimit(state, accountType, year);
   if (limit <= 0) return 0;
   const contributed = getContributionsTotal(state, accountType, year);
-  const remaining = limit - contributed;
+  // Employer HSA deposits count toward the IRS limit, so they shrink what the
+  // user still needs to contribute themselves.
+  const employer = accountType === 'HSA' ? getHsaEmployerContribution(state, year) : 0;
+  const remaining = limit - contributed - employer;
   if (remaining <= 0) return 0;
 
   const now = new Date();

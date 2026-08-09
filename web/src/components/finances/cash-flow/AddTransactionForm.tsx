@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useFinance } from '@/lib/FinanceProvider';
 import { generateId, MONTH_NAMES } from '@/lib/finances/formatters';
-import type { RecurrenceType } from '@/lib/finances-types';
+import type { RecurrenceType, Transaction } from '@/lib/finances-types';
 import Modal from '@/components/finances/common/Modal';
 
 interface TransactionDefaults {
@@ -19,52 +19,85 @@ interface Props {
   defaultMonth?: number;
   defaultDay?: number;
   defaults?: TransactionDefaults;
+  /** When set, the form edits this existing transaction instead of creating a new one. */
+  editTransaction?: Transaction;
 }
 
 const inputClass = 'mt-1.5 w-full rounded-lg border border-white/[0.08] bg-gray-950/60 px-3.5 py-2 text-sm text-gray-100 placeholder:text-gray-600 transition-colors focus:border-white/20 focus:outline-none focus:ring-2 focus:ring-white/5';
 const labelClass = 'block text-xs font-medium uppercase tracking-[0.06em] text-gray-500';
 
-export default function AddTransactionForm({ open, onClose, defaultMonth, defaultDay, defaults }: Props) {
+function fieldsFrom(defaults: TransactionDefaults | undefined, defaultMonth: number | undefined, defaultDay: number | undefined, editTransaction: Transaction | undefined) {
+  if (editTransaction) {
+    return {
+      category: editTransaction.category,
+      amount: Math.abs(editTransaction.amount).toString(),
+      isExpense: editTransaction.amount < 0,
+      month: editTransaction.month.toString(),
+      day: editTransaction.day.toString(),
+      description: editTransaction.description,
+      recurrence: editTransaction.recurrence ?? 'once',
+      endDate: editTransaction.endDate ?? '',
+    };
+  }
+  return {
+    category: defaults?.category ?? '',
+    amount: defaults?.amount?.toString() ?? '',
+    isExpense: defaults?.isExpense ?? true,
+    month: (defaults?.month ?? defaultMonth ?? new Date().getMonth() + 1).toString(),
+    day: (defaults?.day ?? defaultDay)?.toString() ?? '',
+    description: defaults?.description ?? '',
+    recurrence: 'once' as RecurrenceType,
+    endDate: '',
+  };
+}
+
+export default function AddTransactionForm({ open, onClose, defaultMonth, defaultDay, defaults, editTransaction }: Props) {
   const { state, dispatch } = useFinance();
-  const [category, setCategory] = useState(defaults?.category ?? '');
-  const [amount, setAmount] = useState(defaults?.amount?.toString() ?? '');
-  const [isExpense, setIsExpense] = useState(defaults?.isExpense ?? true);
-  const [month, setMonth] = useState((defaults?.month ?? defaultMonth ?? new Date().getMonth() + 1).toString());
-  const [day, setDay] = useState((defaults?.day ?? defaultDay)?.toString() ?? '');
-  const [description, setDescription] = useState(defaults?.description ?? '');
-  const [recurrence, setRecurrence] = useState<RecurrenceType>('once');
-  const [endDate, setEndDate] = useState('');
+  const isEditing = !!editTransaction;
+  const initial = fieldsFrom(defaults, defaultMonth, defaultDay, editTransaction);
+
+  const [category, setCategory] = useState(initial.category);
+  const [amount, setAmount] = useState(initial.amount);
+  const [isExpense, setIsExpense] = useState(initial.isExpense);
+  const [month, setMonth] = useState(initial.month);
+  const [day, setDay] = useState(initial.day);
+  const [description, setDescription] = useState(initial.description);
+  const [recurrence, setRecurrence] = useState<RecurrenceType>(initial.recurrence);
+  const [endDate, setEndDate] = useState(initial.endDate);
 
   useEffect(() => {
     if (open) {
-      setCategory(defaults?.category ?? '');
-      setAmount(defaults?.amount?.toString() ?? '');
-      setIsExpense(defaults?.isExpense ?? true);
-      setMonth((defaults?.month ?? defaultMonth ?? new Date().getMonth() + 1).toString());
-      setDay((defaults?.day ?? defaultDay)?.toString() ?? '');
-      setDescription(defaults?.description ?? '');
-      setRecurrence('once');
-      setEndDate('');
+      const f = fieldsFrom(defaults, defaultMonth, defaultDay, editTransaction);
+      setCategory(f.category);
+      setAmount(f.amount);
+      setIsExpense(f.isExpense);
+      setMonth(f.month);
+      setDay(f.day);
+      setDescription(f.description);
+      setRecurrence(f.recurrence);
+      setEndDate(f.endDate);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, editTransaction]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!amount || !month || !day) return;
     const parsedAmount = parseFloat(amount);
     dispatch({
-      type: 'ADD_TRANSACTION',
+      type: isEditing ? 'UPDATE_TRANSACTION' : 'ADD_TRANSACTION',
       transaction: {
-        id: generateId(),
+        id: editTransaction?.id ?? generateId(),
         category: category || (isExpense ? 'Expense' : 'Income'),
         amount: isExpense ? -parsedAmount : parsedAmount,
-        year: state.activeYear,
+        year: editTransaction?.year ?? state.activeYear,
         month: parseInt(month),
         day: parseInt(day),
         description: description || category || (isExpense ? 'Expense' : 'Income'),
         recurrence,
         endDate: recurrence !== 'once' && endDate ? endDate : undefined,
+        plaidTransactionId: editTransaction?.plaidTransactionId,
+        plaidAccountId: editTransaction?.plaidAccountId,
       },
     });
     setCategory('');
@@ -73,6 +106,12 @@ export default function AddTransactionForm({ open, onClose, defaultMonth, defaul
     setDay('');
     setRecurrence('once');
     setEndDate('');
+    onClose();
+  }
+
+  function handleDelete() {
+    if (!editTransaction) return;
+    dispatch({ type: 'DELETE_TRANSACTION', id: editTransaction.id });
     onClose();
   }
 
@@ -89,7 +128,7 @@ export default function AddTransactionForm({ open, onClose, defaultMonth, defaul
     }`;
 
   return (
-    <Modal open={open} onClose={onClose} title="Add Transaction">
+    <Modal open={open} onClose={onClose} title={isEditing ? 'Edit Transaction' : 'Add Transaction'}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="flex gap-1 rounded-lg border border-white/[0.06] bg-gray-950/60 p-1">
           <button
@@ -171,13 +210,20 @@ export default function AddTransactionForm({ open, onClose, defaultMonth, defaul
           <label className={labelClass}>Description (optional)</label>
           <input type="text" value={description} onChange={e => setDescription(e.target.value)} className={inputClass} />
         </div>
-        <div className="flex justify-end gap-2 pt-2">
-          <button type="button" onClick={onClose} className="rounded-lg px-3.5 py-2 text-sm font-medium text-gray-400 transition-colors hover:bg-white/5 hover:text-gray-200">
-            Cancel
-          </button>
-          <button type="submit" className="rounded-lg bg-white px-3.5 py-2 text-sm font-medium text-gray-950 transition-colors hover:bg-gray-100">
-            Add
-          </button>
+        <div className="flex items-center justify-between pt-2">
+          {isEditing ? (
+            <button type="button" onClick={handleDelete} className="rounded-lg px-3.5 py-2 text-sm font-medium text-red-400 transition-colors hover:bg-red-500/10">
+              Delete
+            </button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <button type="button" onClick={onClose} className="rounded-lg px-3.5 py-2 text-sm font-medium text-gray-400 transition-colors hover:bg-white/5 hover:text-gray-200">
+              Cancel
+            </button>
+            <button type="submit" className="rounded-lg bg-white px-3.5 py-2 text-sm font-medium text-gray-950 transition-colors hover:bg-gray-100">
+              {isEditing ? 'Save' : 'Add'}
+            </button>
+          </div>
         </div>
       </form>
     </Modal>

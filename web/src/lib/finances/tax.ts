@@ -100,6 +100,7 @@ export interface AnnualTaxSummary {
   annual401kRoth: number;
   annualHSA: number;
   annualRothIRA: number;
+  annualBenefits: number; // pre-tax benefit premiums (medical etc.)
   totalWithheld: number;
   taxableIncomeActual: number;
   taxOwedActual: number;
@@ -122,6 +123,7 @@ export interface ContributionOverrides {
   rothIraMonthly?: number;
   traditional401kPerCheck?: number; // per biweekly check; when set, overrides config.traditional401k * 12/26
   hsaPerCheck?: number;             // per biweekly check; when set, overrides config.hsaMonthly * 12/26
+  workDays?: number;                // workdays this biweekly check covers (default 10) — used for a partial first check
 }
 
 export function calculateMonthlyPaycheck(
@@ -236,6 +238,21 @@ export function getEffectiveHourlyRate(config: PayConfig, year: number, month: n
   return config.hourlyRate * Math.pow(1 + raisePct, raises);
 }
 
+/**
+ * Returns the manual per-check traditional 401k override for a given year, if any.
+ * Mirrors getEffectiveHourlyRate's salaryByYear lookup: most-recent entry ≤ year wins,
+ * so setting a year carries forward until a later year's entry overrides it.
+ */
+export function getManualTrad401kPerCheck(config: PayConfig, year: number): number | undefined {
+  if (!config.manualTrad401kPerCheckByYear) return undefined;
+  const years = Object.keys(config.manualTrad401kPerCheckByYear).map(Number).sort((a, b) => a - b);
+  let value: number | undefined;
+  for (const y of years) {
+    if (y <= year) value = config.manualTrad401kPerCheckByYear[String(y)];
+  }
+  return value;
+}
+
 /** Returns the days of the month (1-based) on which biweekly paychecks land. */
 export function getBiweeklyDatesInMonth(startDateISO: string, year: number, month: number): number[] {
   // Use UTC midnight throughout so DST transitions never skew the 14-day arithmetic.
@@ -271,6 +288,7 @@ export interface BiweeklyBreakdown {
   roth401k: number;
   hsaContribution: number;
   rothIraContribution: number;
+  benefits: number; // pre-tax benefit premiums (medical/HDHP etc.) per check
   federalTaxWithheld: number;
   ficaWithheld: number;
   netPay: number;
@@ -283,8 +301,11 @@ export function calculateBiweeklyBreakdown(
   month?: number,
   year?: number,
 ): BiweeklyBreakdown {
-  const hours = config.hoursPerDay * 10; // 2 weeks × 5 days
+  const workDays = Math.min(10, Math.max(0, overrides?.workDays ?? 10)); // 2 weeks × 5 days unless a partial check
+  const hours = config.hoursPerDay * workDays;
   const grossPay = Math.round(config.hourlyRate * hours * 100) / 100;
+  // For a partial check this annualizes at the reduced gross — matching how payroll
+  // withholds per period (a smaller check is taxed as if the whole year paid that).
   const annualGross = grossPay * 26;
 
   const biweeklyStartYear = config.biweeklyStartDate
@@ -304,20 +325,24 @@ export function calculateBiweeklyBreakdown(
   const hsaContribution = overrides?.hsaPerCheck
     ?? Math.round((overrides?.hsaMonthly ?? config.hsaMonthly ?? 0) * 12 / 26 * 100) / 100;
   const rothIraContribution = Math.round((overrides?.rothIraMonthly ?? config.rothIraMonthly ?? 0) * 12 / 26 * 100) / 100;
+  // Pre-tax benefit premiums (Section 125): full amount every check, even a partial one —
+  // payroll deducts the whole premium regardless of days worked.
+  const benefits = config.benefitsPerCheck ?? 0;
 
   // Use actual per-check deductions × 26 as annual approximation for tax withholding.
-  // Both traditional 401k and HSA are pre-tax and reduce federal taxable income.
-  const annualTaxable = Math.max(0, annualGross - traditional401k * 26 - hsaContribution * 26 - getStandardDeduction(year ?? new Date().getFullYear()));
+  // Traditional 401k, HSA, and Section 125 benefits are pre-tax and reduce federal taxable income.
+  const annualTaxable = Math.max(0, annualGross - traditional401k * 26 - hsaContribution * 26 - benefits * 26 - getStandardDeduction(year ?? new Date().getFullYear()));
   const federalTaxWithheld = Math.round(calculateAnnualFederalTax(annualTaxable, config.filingStatus) / 26 * 100) / 100;
 
   const ficaYear = year ?? new Date().getFullYear();
+  // Section 125 premiums are also excluded from Social Security + Medicare wages.
   const ficaWithheld = month != null && ficaApplies(config, ficaYear, month)
-    ? calcFicaWithheld(grossPay, annualGross, ficaYear)
+    ? calcFicaWithheld(Math.max(0, grossPay - benefits), Math.max(0, annualGross - benefits * 26), ficaYear)
     : 0;
 
-  const netPay = Math.round((grossPay - traditional401k - roth401k - hsaContribution - rothIraContribution - federalTaxWithheld - ficaWithheld) * 100) / 100;
+  const netPay = Math.round((grossPay - traditional401k - roth401k - hsaContribution - rothIraContribution - benefits - federalTaxWithheld - ficaWithheld) * 100) / 100;
 
-  return { hours, grossPay, traditional401k, roth401k, hsaContribution, rothIraContribution, federalTaxWithheld, ficaWithheld, netPay };
+  return { hours, grossPay, traditional401k, roth401k, hsaContribution, rothIraContribution, benefits, federalTaxWithheld, ficaWithheld, netPay };
 }
 
 /** Net amount deposited per biweekly paycheck. Uses biweeklyNetAmount override when set. */

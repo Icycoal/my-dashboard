@@ -36,6 +36,11 @@ export default function TaxSummary() {
           <div className="text-right tabular-nums text-gray-400">−{formatCurrency(taxSummary.annualHSA)}</div>
         </>}
 
+        {taxSummary.annualBenefits > 0 && <>
+          <div className="text-gray-500">Pre-tax Benefits (Medical)</div>
+          <div className="text-right tabular-nums text-gray-400">−{formatCurrency(taxSummary.annualBenefits)}</div>
+        </>}
+
         <div className="text-gray-500">Standard Deduction</div>
         <div className="text-right tabular-nums text-gray-400">−{formatCurrency(getStandardDeduction(year))}</div>
 

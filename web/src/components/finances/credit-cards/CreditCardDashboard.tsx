@@ -4,6 +4,7 @@ import { formatCurrency, MONTH_FULL_NAMES, getCurrentMonthYear } from '@/lib/fin
 import { getMonthlyTotal, getMonthlySpentTotal } from '@/lib/finances/calculations';
 import SummaryCard from '@/components/finances/common/SummaryCard';
 import CardSummaryCard from './CardSummaryCard';
+import TopPurchases from './TopPurchases';
 import BillsTable from './BillsTable';
 import AddCardForm from './AddCardForm';
 import AddRecurringForm from './AddRecurringForm';
@@ -80,12 +81,16 @@ export default function CreditCardDashboard() {
       </div>
 
       {state.creditCards.length > 0 ? (
-        <section>
-          <div className="mb-3 flex items-baseline justify-between">
-            <h2 className="text-sm font-medium uppercase tracking-[0.08em] text-gray-500">Monthly Bills · {year}</h2>
-          </div>
-          <BillsTable />
-        </section>
+        <>
+          <section>
+            <div className="mb-3 flex items-baseline justify-between">
+              <h2 className="text-sm font-medium uppercase tracking-[0.08em] text-gray-500">Monthly Bills · {year}</h2>
+            </div>
+            <BillsTable />
+          </section>
+
+          <TopPurchases />
+        </>
       ) : (
         <div className="rounded-2xl border border-dashed border-white/[0.08] p-12 text-center">
           <p className="text-gray-400">No credit cards added yet.</p>

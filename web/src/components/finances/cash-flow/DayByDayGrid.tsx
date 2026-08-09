@@ -2,7 +2,8 @@ import { useState, useMemo } from 'react';
 import { useFinance } from '@/lib/FinanceProvider';
 import { formatCurrency, MONTH_NAMES, getDaysInMonth } from '@/lib/finances/formatters';
 import { calculateForwardBalances } from '@/lib/finances/calculations';
-import AddTransactionForm from './AddTransactionForm';
+import { settingsVersion } from '@/lib/clientSettings';
+import DayDetailModal from './DayDetailModal';
 
 export default function DayByDayGrid() {
   const { state } = useFinance();
@@ -13,14 +14,18 @@ export default function DayByDayGrid() {
   const currentDay = today.getDate();
   const currentYear = today.getFullYear();
 
-  const [addTx, setAddTx] = useState<{ month: number; day: number } | null>(null);
+  const [selectedDay, setSelectedDay] = useState<{ month: number; day: number } | null>(null);
 
   const startMonth = year === currentYear ? currentMonth : 1;
   const months = Array.from({ length: 12 - startMonth + 1 }, (_, i) => startMonth + i);
 
   const { dailyBalances: balanceMap } = useMemo(
     () => calculateForwardBalances(state, year, 12),
-    [state, year]
+    // settingsVersion(): the simulation reads settings via the module singleton,
+    // which lands after first render — without this dep the grid keeps balances
+    // computed from DEFAULT_FINANCE.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state, year, settingsVersion()]
   );
 
   const maxDays = Math.max(...months.map(m => getDaysInMonth(year, m)));
@@ -94,13 +99,13 @@ export default function DayByDayGrid() {
                     return (
                       <td
                         key={month}
-                        onClick={() => setAddTx({ month, day })}
+                        onClick={() => setSelectedDay({ month, day })}
                         className={`cursor-pointer px-2 py-1.5 text-center tabular-nums transition-colors hover:bg-white/[0.04] ${
                           getBalanceColor(entry.balance)
                         }`}
                         title={
                           entry.events.length > 0
-                            ? entry.events.map(e => `${e.label}: ${formatCurrency(e.amount)}`).join('\n')
+                            ? entry.events.map(e => e.skipped ? `${e.label}: skipped` : `${e.label}: ${formatCurrency(e.amount)}`).join('\n')
                             : undefined
                         }
                       >
@@ -111,7 +116,9 @@ export default function DayByDayGrid() {
                               <span
                                 key={idx}
                                 className={`inline-block rounded px-1 text-[10px] ${
-                                  e.amount > 0 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'
+                                  e.skipped
+                                    ? 'bg-white/[0.04] text-gray-600 line-through'
+                                    : e.amount > 0 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'
                                 }`}
                               >
                                 {e.label.substring(0, 8)}
@@ -129,12 +136,14 @@ export default function DayByDayGrid() {
         </table>
       </div>
 
-      {addTx && (
-        <AddTransactionForm
+      {selectedDay && (
+        <DayDetailModal
           open
-          onClose={() => setAddTx(null)}
-          defaultMonth={addTx.month}
-          defaultDay={addTx.day}
+          onClose={() => setSelectedDay(null)}
+          year={year}
+          month={selectedDay.month}
+          day={selectedDay.day}
+          entry={balanceMap.get(`${year}-${String(selectedDay.month).padStart(2, '0')}`)?.[selectedDay.day - 1]}
         />
       )}
     </div>

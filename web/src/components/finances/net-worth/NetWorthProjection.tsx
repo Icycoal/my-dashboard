@@ -4,11 +4,11 @@ import {
 } from 'recharts';
 import { useFinance } from '@/lib/FinanceProvider';
 import { formatCurrency } from '@/lib/finances/formatters';
-import { getLifetimeContributionsTotal } from '@/lib/finances/contributions';
+import { getLifetimeContributionsTotal, getContributionsTotal } from '@/lib/finances/contributions';
 import { calculateForwardBalances, calculateYearlySchedule, getBiweeklyContribAmounts, doesTransactionOccur } from '@/lib/finances/calculations';
 import { getMortgageInfo, getMonthlyOwnershipCosts, isOnOrAfterPurchase, isMortgageActiveMonth, isRentCategory } from '@/lib/finances/realEstate';
 import { getBiweeklyDatesInMonth } from '@/lib/finances/tax';
-import { financeSettings } from '@/lib/clientSettings';
+import { financeSettings, settingsVersion } from '@/lib/clientSettings';
 
 const inputClass =
   'w-full rounded-lg border border-white/[0.08] bg-gray-950/60 px-3 py-1.5 text-sm tabular-nums text-gray-100 focus:border-white/20 focus:outline-none focus:ring-2 focus:ring-white/5';
@@ -31,7 +31,11 @@ export default function NetWorthProjection({
 }) {
   const { state, dispatch } = useFinance();
   const currentYear = new Date().getFullYear();
-  const { birthYear, defaultMortgageRatePct, defaultLoanTermYears, defaultAppreciationRatePct } = financeSettings();
+  const { birthYear, birthMonth, birthDay, defaultMortgageRatePct, defaultLoanTermYears, defaultAppreciationRatePct } = financeSettings();
+  // calculateYearlySchedule/calculateForwardBalances/the projection all read settings
+  // through the module singleton; sv in their deps forces a recompute once real
+  // settings replace the defaults (otherwise ages/limits stay stale post-load).
+  const sv = settingsVersion();
 
   const [years, setYears] = useState(30);
   const [returnRate, setReturnRate] = useState(10);
@@ -39,7 +43,7 @@ export default function NetWorthProjection({
 
   const yearlySchedule = useMemo(
     () => calculateYearlySchedule(state, currentYear, currentYear + years),
-    [state, currentYear, years],
+    [state, currentYear, years, sv],
   );
 
   // Monthly display values — use first full future year so the display reflects steady state.
@@ -71,7 +75,7 @@ export default function NetWorthProjection({
       steadyBrokerage: yearlyBrokerage.get(lastSimYear) ?? 0,
       steadyCash: yearlyCashEndBalance.get(lastSimYear) ?? 0,
     };
-  }, [state, currentYear, years]);
+  }, [state, currentYear, years, sv]);
 
   // Annual living expenses = credit card budgets + recurring payments + recurring transactions
   // actually active that year (respects each transaction's start date and endDate — e.g. a
@@ -196,6 +200,24 @@ export default function NetWorthProjection({
     insuranceMonthly: String(cfg.insuranceMonthly ?? 0),
     maintenanceMonthly: String(cfg.maintenanceMonthly ?? 0),
   });
+  // Inverse of reToFields — builds the dispatched config from the full local buffer
+  // (not just the one field that just changed), so debounced dispatches never drop
+  // an edit made to a different field earlier in the same debounce window.
+  const fieldsToConfig = (fields: Record<string, string>) => {
+    const num = (v: string) => (v.trim() === '' ? 0 : parseFloat(v) || 0);
+    return {
+      purchaseDate: fields.purchaseDate ?? '',
+      purchasePrice: num(fields.purchasePrice ?? ''),
+      downPayment: num(fields.downPayment ?? ''),
+      mortgageRatePct: num(fields.mortgageRatePct ?? ''),
+      loanTermYears: num(fields.loanTermYears ?? ''),
+      appreciationRatePct: num(fields.appreciationRatePct ?? ''),
+      hoaMonthly: num(fields.hoaMonthly ?? ''),
+      propertyTaxAnnualPct: num(fields.propertyTaxAnnualPct ?? ''),
+      insuranceMonthly: num(fields.insuranceMonthly ?? ''),
+      maintenanceMonthly: num(fields.maintenanceMonthly ?? ''),
+    };
+  };
   const [reFields, setReFields] = useState<Record<string, string>>(() => (re ? reToFields(re) : reDefaults));
   const reFieldsInitialized = useRef(!!re);
   useEffect(() => {
@@ -204,7 +226,15 @@ export default function NetWorthProjection({
     reFieldsInitialized.current = true;
   }, [re]);
 
-  const projection = useMemo(() => {
+  // Dispatching on every keystroke forces the multi-decade, day-by-day cash-flow
+  // simulation below (calculateForwardBalances) to rerun synchronously — millions
+  // of iterations — before the browser can even paint the typed character. Debounce
+  // the global dispatch so the input stays instant; reFields (above) already gives
+  // immediate visual feedback independent of this.
+  const reDispatchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (reDispatchTimer.current) clearTimeout(reDispatchTimer.current); }, []);
+
+  const { rows: projection, milestones } = useMemo(() => {
     const annualRate     = returnRate / 100;
     const monthlyRate    = annualRate / 12;
     const checkRate      = (1 + annualRate) ** (1 / 26) - 1;   // per biweekly check
@@ -255,6 +285,25 @@ export default function NetWorthProjection({
 
     let totalInput = totalAll();
 
+    // Milestone crossing dates: investments compound per period (biweekly check or
+    // month) inside the year loop, so track the running total per period and map the
+    // crossing period to its actual calendar date. Cash/real-estate/loans only update
+    // yearly — interpolate that residual linearly across the year's periods.
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const todayIso = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    // Exact age on a given date: one less than year − birthYear if the birthday hasn't passed yet.
+    const ageAt = (iso: string) => {
+      const [y, m, d] = iso.split('-').map(Number);
+      return y - birthYear - (m < birthMonth || (m === birthMonth && d < birthDay) ? 1 : 0);
+    };
+    const milestoneTargets = [50_000, 100_000, 250_000, 500_000, 1_000_000];
+    const milestones: Record<number, { date: string; age: number }> = {};
+    const nw0 = totalAll() - startingCardDebts - loansAt(currentYear);
+    for (const t of milestoneTargets) {
+      if (nw0 >= t) milestones[t] = { date: todayIso, age: ageAt(todayIso) };
+    }
+    let prevNetWorth = nw0;
+
     rows.push({
       year: currentYear, age: currentYear - birthYear,
       label: `${currentYear} · ${currentYear - birthYear}`,
@@ -293,19 +342,32 @@ export default function NetWorthProjection({
       const cashEndBalance = yearlyCashEndBalance.get(accumYear);
       const inDeficit = cashEndBalance !== undefined && cashEndBalance < 0;
 
-      const per401k          = (coasting || inDeficit) ? 0 : (ref?.trad401k      ?? 0) / periods;
+      // The schedule's current-year totals include contributions already made this year
+      // (calculateYearlySchedule adds them back so its table shows true full-year totals),
+      // but the starting snapshot balances already contain that money. Only the amount
+      // still remaining to be contributed should be dripped in going forward.
+      const ytd401k    = accumYear === currentYear ? getContributionsTotal(state, '401k',     accumYear) : 0;
+      const ytdHsa     = accumYear === currentYear ? getContributionsTotal(state, 'HSA',      accumYear) : 0;
+      const ytdRothIra = accumYear === currentYear ? getContributionsTotal(state, 'Roth IRA', accumYear) : 0;
+      const ytdTotal   = ytd401k + ytdHsa + ytdRothIra;
+
+      const per401k          = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.trad401k ?? 0) - ytd401k) / periods;
       const perEmployerMatch = (coasting || inDeficit) ? 0 : (ref?.employerMatch ?? 0) / periods;
-      const perHsa           = (coasting || inDeficit) ? 0 : (ref?.hsa           ?? 0) / periods;
-      const perRothIra       = (coasting || inDeficit) ? 0 : (ref?.rothIra       ?? 0) / periods;
+      const perHsaEmployer   = (coasting || inDeficit) ? 0 : (ref?.hsaEmployer   ?? 0) / periods;
+      const perHsa           = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.hsa     ?? 0) - ytdHsa) / periods;
+      const perRothIra       = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.rothIra ?? 0) - ytdRothIra) / periods;
 
       const annualBrokerage = inDeficit ? 0 : (yearlyBrokerageContribs.get(accumYear) ?? steadyBrokerage);
       const perBrokerage = (coasting || inDeficit) ? 0 : annualBrokerage / periods;
 
+      const investStart = bal401k + balHsa + balRothIra + balBrokerage;
+      const investTotals: number[] = [];
       for (let p = 0; p < periods; p++) {
         bal401k      = bal401k      * (1 + iRate) + per401k + perEmployerMatch;
-        balHsa       = balHsa       * (1 + iRate) + perHsa;
+        balHsa       = balHsa       * (1 + iRate) + perHsa + perHsaEmployer;
         balRothIra   = balRothIra   * (1 + iRate) + perRothIra;
         balBrokerage = balBrokerage * (1 + iRate) + perBrokerage;
+        investTotals.push(bal401k + balHsa + balRothIra + balBrokerage);
       }
 
       // Checking cash: the sim's actual end-of-year balance (house costs included),
@@ -355,21 +417,58 @@ export default function NetWorthProjection({
         }
       }
 
-      if (!coasting && !inDeficit) totalInput += (ref?.investmentContribs ?? 0) + annualBrokerage;
+      // Same YTD adjustment: totalInput starts at today's balances, which already
+      // include this year's contributions — only count what's still to come.
+      if (!coasting && !inDeficit) totalInput += Math.max(0, (ref?.investmentContribs ?? 0) - ytdTotal) + annualBrokerage;
 
       const age = accumYear - birthYear;
+      const nwEnd = totalAll() - loansAt(accumYear);
+
+      // Detect milestones crossed during accumYear and pin them to a real pay date.
+      if (nwEnd > prevNetWorth && milestoneTargets.some(t => milestones[t] == null && nwEnd >= t)) {
+        // Calendar date for each compounding period: actual biweekly check dates, or month-ends.
+        const periodDates: string[] = [];
+        if (isBiweekly) {
+          for (let m = 1; m <= 12; m++) {
+            for (const d of getBiweeklyDatesInMonth(biweeklyStartDate!, accumYear, m)) {
+              periodDates.push(`${accumYear}-${pad2(m)}-${pad2(d)}`);
+            }
+          }
+          // periods may exclude early-year checks (contrib window) — keep the last `periods`.
+          periodDates.splice(0, Math.max(0, periodDates.length - periods));
+        } else {
+          for (let m = 12 - periods + 1; m <= 12; m++) {
+            periodDates.push(`${accumYear}-${pad2(m)}-${pad2(new Date(accumYear, m, 0).getDate())}`);
+          }
+        }
+        const investEnd = investTotals[investTotals.length - 1] ?? investStart;
+        const otherStart = prevNetWorth - investStart;
+        const otherEnd = nwEnd - investEnd;
+        for (const t of milestoneTargets) {
+          if (milestones[t] != null || nwEnd < t) continue;
+          let idx = investTotals.length - 1;
+          for (let p = 0; p < investTotals.length; p++) {
+            const interim = investTotals[p] + otherStart + (otherEnd - otherStart) * ((p + 1) / periods);
+            if (interim >= t) { idx = p; break; }
+          }
+          const dateIso = periodDates[idx] ?? `${accumYear}-12-31`;
+          milestones[t] = { date: dateIso, age: ageAt(dateIso) };
+        }
+      }
+      prevNetWorth = nwEnd;
+
       rows.push({
         year: projYear, age,
         label: `${projYear} · ${age}`,
         bal401k, balHsa, balRothIra, balBrokerage, balCash, balRealEstate,
         investments: totalAll(),
-        netWorth: totalAll() - loansAt(accumYear),
+        netWorth: nwEnd,
         totalInput,
       });
     }
-    return rows;
+    return { rows, milestones };
   }, [years, returnRate, yearlyCashEndBalance, yearlyBrokerageContribs, steadyBrokerage, steadyCash,
-      yearlySchedule, startingByType, startingCash, startingCardDebts, state.debts, currentYear, coastYear, reMortgage, state.payConfig.biweeklyStartDate]);
+      yearlySchedule, startingByType, startingCash, startingCardDebts, state.debts, currentYear, coastYear, reMortgage, state.payConfig.biweeklyStartDate, birthYear, birthMonth, birthDay, sv]);
 
   // Rent that the house replaces: monthly Rent recurrences still active in the month
   // before the purchase date. Shown in the handoff strip so the rent → house monthly
@@ -432,9 +531,13 @@ export default function NetWorthProjection({
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         {([50_000, 100_000, 250_000, 500_000, 1_000_000] as const).map(target => {
-          const hit = projection.find(r => r.netWorth >= target);
-          const already = hit?.year === currentYear;
-          const yearsAway = hit ? hit.year - 1 - currentYear : null;
+          const m = milestones[target];
+          const already = m != null && projection[0].netWorth >= target;
+          const yearsAway = m
+            ? (new Date(m.date + 'T12:00:00').getTime() - Date.now()) / (365.25 * 24 * 3600 * 1000)
+            : null;
+          const fmtDate = (iso: string) =>
+            new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
           const label = target === 1_000_000 ? '$1M' : `$${target / 1000}K`;
           return (
             <div
@@ -442,7 +545,7 @@ export default function NetWorthProjection({
               className={`rounded-xl border p-4 text-center ${
                 already
                   ? 'border-emerald-500/30 bg-emerald-500/10'
-                  : hit
+                  : m
                   ? 'border-white/[0.06] bg-gray-900/60'
                   : 'border-white/[0.04] bg-white/[0.01] opacity-50'
               }`}
@@ -451,13 +554,13 @@ export default function NetWorthProjection({
               {already ? (
                 <>
                   <p className="mt-2 text-xl font-semibold text-emerald-400">Now</p>
-                  <p className="mt-0.5 text-xs text-gray-500">age {hit!.age}</p>
+                  <p className="mt-0.5 text-xs text-gray-500">age {m!.age}</p>
                 </>
-              ) : hit ? (
+              ) : m ? (
                 <>
-                  <p className="mt-2 text-2xl font-semibold tabular-nums text-gray-50">{hit.year - 1}</p>
-                  <p className="mt-0.5 text-sm text-gray-400">age {hit.age}</p>
-                  <p className="mt-1 text-xs text-gray-600">{yearsAway}y from now</p>
+                  <p className="mt-2 text-lg font-semibold tabular-nums text-gray-50">{fmtDate(m.date)}</p>
+                  <p className="mt-0.5 text-sm text-gray-400">age {m.age}</p>
+                  <p className="mt-1 text-xs text-gray-600">{yearsAway != null ? `${yearsAway.toFixed(1)}y from now` : ''}</p>
                 </>
               ) : (
                 <>
@@ -512,6 +615,7 @@ export default function NetWorthProjection({
               <button
                 type="button"
                 onClick={() => {
+                  if (reDispatchTimer.current) clearTimeout(reDispatchTimer.current);
                   dispatch({ type: 'SET_REAL_ESTATE', config: undefined });
                   setReFields(reDefaults);
                   reFieldsInitialized.current = false;
@@ -543,14 +647,14 @@ export default function NetWorthProjection({
                   value={reFields[key]}
                   onChange={e => {
                     const strVal = e.target.value;
-                    setReFields(prev => ({ ...prev, [key]: strVal }));
+                    if (type !== 'date' && strVal.trim() !== '' && isNaN(parseFloat(strVal))) return;
+                    const nextFields = { ...reFields, [key]: strVal };
+                    setReFields(nextFields);
                     reFieldsInitialized.current = true;
-                    const val = type === 'date' ? strVal : (strVal.trim() === '' ? 0 : parseFloat(strVal));
-                    if (type !== 'date' && isNaN(val as number)) return;
-                    dispatch({
-                      type: 'SET_REAL_ESTATE',
-                      config: { purchaseDate: '', purchasePrice: 0, downPayment: 0, mortgageRatePct: defaultMortgageRatePct, loanTermYears: defaultLoanTermYears, appreciationRatePct: defaultAppreciationRatePct, ...re, [key]: val },
-                    });
+                    if (reDispatchTimer.current) clearTimeout(reDispatchTimer.current);
+                    reDispatchTimer.current = setTimeout(() => {
+                      dispatch({ type: 'SET_REAL_ESTATE', config: fieldsToConfig(nextFields) });
+                    }, 400);
                   }}
                   className={`mt-1 ${inputClass}`}
                   placeholder={type === 'date' ? 'YYYY-MM-DD' : undefined}
@@ -635,7 +739,12 @@ export default function NetWorthProjection({
                     </td>
                     <td className="px-4 py-2.5 text-right text-sm tabular-nums text-gray-300">{formatCurrency(sched.grossPay)}</td>
                     <td className={`px-4 py-2.5 text-right text-sm tabular-nums ${isDeficitYear ? 'text-red-400/50 line-through' : 'text-gray-400'}`}>{formatCurrency(sched.trad401k)}</td>
-                    <td className={`px-4 py-2.5 text-right text-sm tabular-nums ${isDeficitYear ? 'text-red-400/50 line-through' : 'text-gray-400'}`}>{formatCurrency(sched.hsa)}</td>
+                    <td className={`px-4 py-2.5 text-right text-sm tabular-nums ${isDeficitYear ? 'text-red-400/50 line-through' : 'text-gray-400'}`}>
+                      {formatCurrency(sched.hsa)}
+                      {sched.hsaEmployer > 0 && !isDeficitYear && (
+                        <span className="ml-1 text-[10px] text-emerald-600" title="Employer HSA contribution (counts toward the IRS limit, not deducted from pay)">+{formatCurrency(sched.hsaEmployer)}</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 text-right text-sm tabular-nums text-red-400/70">{fedTax > 0 ? formatCurrency(fedTax) : '—'}</td>
                     <td className="px-4 py-2.5 text-right text-sm tabular-nums text-red-300/50">{sched.fica > 0 ? formatCurrency(sched.fica) : '—'}</td>
                     <td className="px-4 py-2.5 text-right text-sm tabular-nums text-orange-400/80">

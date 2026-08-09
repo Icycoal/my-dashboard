@@ -47,6 +47,10 @@ function StatusDot({ state }: { state: State }) {
 export default function IBKRConnectCard() {
   const [connState, setConnState] = useState<State>('checking');
   const [error, setError] = useState<string | null>(null);
+  // Login URL comes from the backend's status response so the card always points
+  // at the URL the backend is actually probing (IBKR_GATEWAY_URL), instead of a
+  // hardcoded constant that can drift out of sync with backend/.env.
+  const [gatewayUrl, setGatewayUrl] = useState<string>(GATEWAY_LOGIN_URL);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const errorCountRef = useRef(0);
 
@@ -58,6 +62,7 @@ export default function IBKRConnectCard() {
     try {
       const s = await fetchStatus();
       errorCountRef.current = 0;
+      if (s.gatewayURL) setGatewayUrl(s.gatewayURL);
       if (s.authenticated) {
         setConnState('connected');
         setError(null);
@@ -97,10 +102,25 @@ export default function IBKRConnectCard() {
     }
   }, [connState, startPolling]);
 
+  // Self-healing connect. Escalates only as far as the current state requires:
+  //   1. already authenticated → done, nothing touched
+  //   2. gateway up, session lapsed → backend revives the brokerage session;
+  //      only if that fails does the browser login page open
+  //   3. gateway down → launch it, poll until reachable, then open login
   const handleStart = async () => {
-    setConnState('starting');
     setError(null);
+    setConnState('checking');
+
+    let s: IBKRStatus | null = null;
+    try { s = await fetchStatus(); } catch { /* backend down or gateway probe failed */ }
+    if (s?.gatewayURL) setGatewayUrl(s.gatewayURL);
+    if (s?.authenticated) { setConnState('connected'); stopPoll(); return; }
+
+    const alreadyRunning = s?.gatewayReachable === true;
+    setConnState('starting');
     try {
+      // For a running gateway this doesn't spawn anything — the backend tries
+      // to revive the lapsed session and returns OK if it succeeds.
       await startGateway();
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Failed to start gateway';
@@ -108,16 +128,48 @@ export default function IBKRConnectCard() {
       setConnState('not-running');
       return;
     }
-    // Give the gateway ~5 s to start, then open the login page
-    setTimeout(() => {
-      window.open(GATEWAY_LOGIN_URL, '_blank');
+
+    if (alreadyRunning) {
+      // Session revival either worked (connected) or a login is needed.
+      let after: IBKRStatus | null = null;
+      try { after = await fetchStatus(); } catch { /* treat as needs-login */ }
+      if (after?.authenticated) { setConnState('connected'); stopPoll(); return; }
+      window.open(after?.gatewayURL || gatewayUrl, '_blank');
       setConnState('awaiting-login');
       startPolling();
-    }, 5000);
+      return;
+    }
+
+    // Fresh launch: the gateway is a Java app that can take 20-30 s to boot.
+    // Poll until it's actually reachable, then hand off to awaiting-login —
+    // a fixed delay opened a dead tab (often popup-blocked on top of that)
+    // and looked like the button simply did nothing.
+    const deadline = Date.now() + 60_000;
+    const waitForGateway = async () => {
+      let st: IBKRStatus | null = null;
+      try { st = await fetchStatus(); } catch { /* backend hiccup — keep waiting */ }
+      if (st?.gatewayURL) setGatewayUrl(st.gatewayURL);
+      if (st?.authenticated) { setConnState('connected'); return; }
+      if (st?.gatewayReachable) {
+        // May be popup-blocked; awaiting-login still shows the explicit
+        // "Open Login Page" button as the reliable path.
+        window.open(st.gatewayURL || gatewayUrl, '_blank');
+        setConnState('awaiting-login');
+        startPolling();
+        return;
+      }
+      if (Date.now() < deadline) {
+        setTimeout(waitForGateway, 2500);
+      } else {
+        setError('Gateway did not come up within 60 s. Check that Java is installed and look at the backend logs for the gateway output.');
+        setConnState('not-running');
+      }
+    };
+    setTimeout(waitForGateway, 3000);
   };
 
   const handleOpenLogin = () => {
-    window.open(GATEWAY_LOGIN_URL, '_blank');
+    window.open(gatewayUrl, '_blank');
     setConnState('awaiting-login');
     startPolling();
   };
@@ -184,7 +236,7 @@ export default function IBKRConnectCard() {
         )}
 
         {connState === 'starting' && (
-          <p className="text-sm text-gray-500">Starting gateway — login page will open in a moment…</p>
+          <p className="text-sm text-gray-500">Starting gateway — Java can take up to ~30 s to boot. The login page will open once it&apos;s reachable…</p>
         )}
 
         {connState === 'checking' && (

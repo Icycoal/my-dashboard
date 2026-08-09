@@ -95,7 +95,9 @@ function fmt(n: number) {
   return n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 }
 
-const SKIP_SYMBOLS = new Set(['SPAXX', 'SPAXX**', 'FCASH', 'FDRXX', 'FZFXX', 'PENDING ACTIVITY']);
+// Cash / money-market rows: never send these to the quote API — a missing or
+// bogus quote must not zero out the cash balance in a snapshot.
+const SKIP_SYMBOLS = new Set(['SPAXX', 'SPAXX**', 'FCASH', 'FDRXX', 'FZFXX', 'PENDING ACTIVITY', 'CASH', 'CORE', 'USD']);
 
 function CostBasisCell({
   snapshotId,

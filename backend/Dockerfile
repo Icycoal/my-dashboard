@@ -1,19 +1,20 @@
-# Stage 1: Build
-FROM swift:5.9-jammy AS build
+# Stage 1: Build (dependency layer cached separately from source changes)
+FROM rust:1-bookworm AS build
 WORKDIR /app
-COPY Package.swift Package.resolved ./
-RUN swift package resolve
-COPY Sources ./Sources
-COPY Tests ./Tests
-RUN swift build -c release --static-swift-stdlib
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && rm -rf src
+COPY src ./src
+RUN touch src/main.rs && cargo build --release
 
-# Stage 2: Runtime
-FROM ubuntu:22.04
-RUN apt-get update && apt-get install -y libsqlite3-0 ca-certificates && rm -rf /var/lib/apt/lists/*
+# Stage 2: Runtime (SQLite is bundled into the binary by sqlx)
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=build /app/.build/release/App ./App
+COPY --from=build /app/target/release/app ./app
 
 ENV DATABASE_PATH=/app/data/db.sqlite
+ENV HOST=0.0.0.0
+ENV PORT=8080
 EXPOSE 8080
 
-CMD ["./App", "serve", "--hostname", "0.0.0.0", "--port", "8080"]
+CMD ["./app"]

@@ -1,9 +1,4 @@
-.build/
-Packages/
-*.xcodeproj
-xcuserdata/
-Package.resolved
-.swiftpm/
+target/
 db.sqlite
 db.sqlite-*
 db.sqlite.*

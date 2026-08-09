@@ -2,11 +2,14 @@
 echo "Stopping all dashboard services..."
 
 # Next.js frontend (port 3000)
-pkill -f "next start" 2>/dev/null && echo "  [ui] Next.js stopped" || echo "  [ui] Next.js was not running"
+# Next.js renames its process to "next-server (vX.Y.Z)" once it's up, so
+# "next start" only matches during the brief startup window — match both.
+pkill -f "next start" 2>/dev/null
+pkill -f "next-server" 2>/dev/null && echo "  [ui] Next.js stopped" || echo "  [ui] Next.js was not running"
 
-# Vapor backend (port 8080)
-pkill -f "swift run App" 2>/dev/null
-pkill -f "\.build.*App" 2>/dev/null && echo "  [health] Vapor backend stopped" || echo "  [health] Vapor was not running"
+# Rust backend (port 8080)
+pkill -f "cargo run --release" 2>/dev/null
+pkill -f "target/release/app" 2>/dev/null && echo "  [health] Rust backend stopped" || echo "  [health] Backend was not running"
 
 # Docker containers (if the app was started with docker compose)
 if command -v docker >/dev/null 2>&1; then

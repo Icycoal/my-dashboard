@@ -5,6 +5,7 @@ import {
   getContributionLimit,
   getContributionsTotal,
   getDaysLeftInYear,
+  getHsaEmployerContribution,
 } from '@/lib/finances/contributions';
 import Modal from '@/components/finances/common/Modal';
 import type { AccountType, Contribution } from '@/lib/finances-types';
@@ -80,7 +81,9 @@ export default function ContributionTracker() {
     e.preventDefault();
     if (!editingLimit) return;
     const parsed = parseFloat(limitInput);
-    if (!isNaN(parsed) && parsed > 0) {
+    // 0 is a valid override (e.g. pausing payroll contributions for the rest of a
+    // year) — only reject non-numeric input and negative values.
+    if (!isNaN(parsed) && parsed >= 0) {
       dispatch({ type: 'SET_CONTRIBUTION_LIMIT', year, accountType: editingLimit, limit: parsed });
     }
     setEditingLimit(null);
@@ -124,12 +127,16 @@ export default function ContributionTracker() {
         {TRACKED_TYPES.map((type) => {
           const total = getContributionsTotal(state, type, year);
           const limit = getContributionLimit(state, type, year);
-          const pct = limit > 0 ? Math.min(100, (total / limit) * 100) : 0;
-          const remaining = limit - total;
+          // Employer HSA deposits count toward the IRS limit even though they
+          // aren't logged contributions — fold them into progress/remaining.
+          const employer = type === 'HSA' ? getHsaEmployerContribution(state, year) : 0;
+          const towardLimit = total + employer;
+          const pct = limit > 0 ? Math.min(100, (towardLimit / limit) * 100) : 0;
+          const remaining = limit - towardLimit;
           const monthlyPace = daysLeft > 0 && remaining > 0
             ? (remaining / daysLeft) * 30
             : 0;
-          const over = limit > 0 && total > limit;
+          const over = limit > 0 && towardLimit > limit;
 
           return (
             <div key={type} className="rounded-2xl border border-white/[0.06] bg-gray-900/60 p-5">
@@ -139,6 +146,11 @@ export default function ContributionTracker() {
                   <p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-gray-50">
                     {formatCurrency(total)}
                   </p>
+                  {employer > 0 && (
+                    <p className="mt-0.5 text-xs text-emerald-500/80" title="Employer HSA contribution — counts toward the IRS limit">
+                      +{formatCurrency(employer)} employer
+                    </p>
+                  )}
                   {limit > 0 ? (
                     <p className="mt-1 text-xs text-gray-500">
                       of <button
