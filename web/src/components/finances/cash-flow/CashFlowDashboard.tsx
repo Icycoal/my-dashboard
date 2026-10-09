@@ -1,11 +1,11 @@
 import { useState, useMemo } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES, getDaysInMonth } from '@/lib/finances/formatters';
 import { calculateForwardBalances, getBiweeklyContribAmounts } from '@/lib/finances/calculations';
 import { computeMilestoneYear } from '@/lib/finances/useMilestoneYear';
 import { getMonthlyNetPay, calculateBiweeklyPaycheckNet, getNextBiweeklyDate } from '@/lib/finances/tax';
 import { getPlannedMonthlyContribution } from '@/lib/finances/contributions';
-import { settingsVersion } from '@/lib/clientSettings';
 import SummaryCard from '@/components/finances/common/SummaryCard';
 import DayByDayGrid from './DayByDayGrid';
 import PaySection from './PaySection';
@@ -22,7 +22,27 @@ function todayISO() {
 }
 
 export default function CashFlowDashboard() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    currentBalance: s.currentBalance,
+    currentBalanceDate: s.currentBalanceDate,
+    brokerageMonthlyPct: s.brokerageMonthlyPct,
+    activeYear: s.activeYear,
+    payConfig: s.payConfig,
+    holidays: s.holidays,
+    creditCards: s.creditCards,
+    rothSnapshots: s.rothSnapshots,
+    monthlyBills: s.monthlyBills,
+    debts: s.debts,
+    contributionLimits: s.contributionLimits,
+    contributions: s.contributions,
+    dayOverrides: s.dayOverrides,
+    paychecks: s.paychecks,
+    recurringPayments: s.recurringPayments,
+    transactions: s.transactions,
+    realEstate: s.realEstate,
+  })));
+  const sv = useFinanceStore((s) => s.settingsVersion);
   const [tab, setTab] = useState<Tab>('overview');
   const [showAddTransaction, setShowAddTransaction] = useState(false);
   const [showLogReinvestment, setShowLogReinvestment] = useState(false);
@@ -42,12 +62,12 @@ export default function CashFlowDashboard() {
   // which lands after first render — without it these memos keep results computed
   // from DEFAULT_FINANCE.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const milestoneYear = useMemo(() => computeMilestoneYear(state, currentYear), [state, currentYear, settingsVersion()]);
+  const milestoneYear = useMemo(() => computeMilestoneYear(state, currentYear), [state, currentYear, sv]);
 
   const { dailyBalances: balanceMap, yearlyBrokerage } = useMemo(
     () => calculateForwardBalances(state, year, 12),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, year, settingsVersion()]
+    [state, year, sv]
   );
   const currentKey = `${year}-${String(currentMonth).padStart(2, '0')}`;
   const currentEntries = balanceMap.get(currentKey);

@@ -43,7 +43,7 @@ function occurrencesInMonth(tx: Transaction, year: number, month: number): numbe
  * Excludes "Transfer" category.
  */
 export function getMonthlySpendingByCategory(
-  state: FinanceState,
+  state: Pick<FinanceState, 'transactions' | 'recurringPayments'>,
   year: number,
   month: number,
 ): Map<string, number> {
@@ -66,13 +66,13 @@ export function getMonthlySpendingByCategory(
   return result;
 }
 
-export function getMonthlySpendingTotal(state: FinanceState, year: number, month: number): number {
+export function getMonthlySpendingTotal(state: Pick<FinanceState, 'transactions' | 'recurringPayments'>, year: number, month: number): number {
   let total = 0;
   for (const v of getMonthlySpendingByCategory(state, year, month).values()) total += v;
   return total;
 }
 
-export function getMonthlyIncome(state: FinanceState, year: number, month: number): number {
+export function getMonthlyIncome(state: Pick<FinanceState, 'transactions'>, year: number, month: number): number {
   let total = 0;
   for (const tx of state.transactions) {
     if (tx.category === 'Transfer') continue;

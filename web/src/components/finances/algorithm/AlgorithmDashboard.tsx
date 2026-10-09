@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { useAlgorithmFetch } from '@/hooks/useAlgorithmFetch';
 import { runAlgorithm } from '@/lib/finances/algorithmEngine';
 import { clientAlgorithmConfig } from '@/lib/clientSettings';
@@ -151,7 +152,12 @@ function ResultsTable({ scores }: { scores: StockScore[] }) {
 }
 
 export default function AlgorithmDashboard() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    algorithmCache: s.algorithmCache,
+    algorithmResult: s.algorithmResult,
+    rothSnapshots: s.rothSnapshots,
+  })));
   const { fetchAll, fetching, progress, error } = useAlgorithmFetch();
 
   const cache = state.algorithmCache;

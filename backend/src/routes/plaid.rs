@@ -129,6 +129,22 @@ struct SyncResponse {
     #[serde(rename = "cashBalance")]
     #[serde(skip_serializing_if = "Option::is_none")]
     cash_balance: Option<f64>,
+    /// Institutions whose sync failed (e.g. NO_ACCOUNTS, login required) —
+    /// skipped so one broken link doesn't block the rest.
+    #[serde(rename = "failedInstitutions")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    failed_institutions: Vec<String>,
+    /// Live balance per linked account (Plaid account id → balance; for credit
+    /// accounts this is the amount owed).
+    #[serde(rename = "accountBalances")]
+    account_balances: Vec<AccountBalance>,
+}
+
+#[derive(Serialize)]
+struct AccountBalance {
+    #[serde(rename = "accountId")]
+    account_id: String,
+    balance: f64,
 }
 
 #[derive(Serialize)]
@@ -163,13 +179,32 @@ async fn sync(
 
     let mut all_txns = Vec::new();
     let mut total_cash_balance = 0.0;
+    let mut failed_institutions = Vec::new();
+    let mut cash_incomplete = false;
+    let mut account_balances = Vec::new();
 
-    for item in &items {
+    'items: for item in &items {
         let mut cursor = item.sync_cursor.clone();
         let mut has_more = true;
+        let txns_before = all_txns.len();
         while has_more {
             let result =
-                plaid::sync_transactions(&state, &item.access_token, cursor.as_deref()).await?;
+                match plaid::sync_transactions(&state, &item.access_token, cursor.as_deref()).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!("Plaid sync failed for {}: {e:?}", item.institution_name);
+                        // Drop partial pages; the cursor isn't advanced, so they're re-fetched next time.
+                        all_txns.truncate(txns_before);
+                        failed_institutions.push(item.institution_name.clone());
+                        // Only a failed bank holding checking/savings makes the cash total wrong.
+                        let accounts: Vec<LinkedAccount> =
+                            serde_json::from_str(&item.accounts_json).unwrap_or_default();
+                        if accounts.is_empty() || accounts.iter().any(|a| a.account_type == "depository") {
+                            cash_incomplete = true;
+                        }
+                        continue 'items;
+                    }
+                };
             cursor = Some(result.next_cursor);
             has_more = result.has_more;
 
@@ -212,8 +247,18 @@ async fn sync(
         // Sum balances of all depository accounts (checking + savings);
         // balance failures are ignored, matching Swift's `try?`.
         if let Ok(resp) = plaid::fetch_balances(&state, &item.access_token).await {
-            for acct in resp.accounts.iter().filter(|a| a.account_type == "depository") {
-                total_cash_balance += acct.balances.available.or(acct.balances.current).unwrap_or(0.0);
+            for acct in &resp.accounts {
+                let is_cash = acct.account_type == "depository";
+                let balance = if is_cash {
+                    acct.balances.available.or(acct.balances.current)
+                } else {
+                    acct.balances.current
+                };
+                let Some(balance) = balance else { continue };
+                if is_cash {
+                    total_cash_balance += balance;
+                }
+                account_balances.push(AccountBalance { account_id: acct.account_id.clone(), balance });
             }
         }
     }
@@ -221,7 +266,11 @@ async fn sync(
     Ok(Json(SyncResponse {
         transactions: all_txns,
         synced_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-        cash_balance: if no_items { None } else { Some(total_cash_balance) },
+        // A failed bank's checking/savings would be missing from the total — skip the
+        // balance update rather than report an understated cash figure.
+        cash_balance: if no_items || cash_incomplete { None } else { Some(total_cash_balance) },
+        failed_institutions,
+        account_balances,
     }))
 }
 

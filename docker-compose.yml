@@ -1,8 +1,17 @@
+# After bringing containers up, run ./tailscale-serve.sh once (and again any
+# time `tailscale serve status` looks wrong, e.g. after a Tailscale restart)
+# to expose them on the tailnet at https://jyodesktop.tailc004f4.ts.net.
 services:
   backend:
     build: ./backend
     ports:
-      - "8080:8080"
+      # Bound to loopback only — reached via `tailscale serve`, not raw LAN.
+      - "127.0.0.1:8080:8080"
+      # IBKR Client Portal Gateway, spawned by the backend inside this
+      # container (see routes/ibkr.rs). Port must match conf.yaml's
+      # listenPort and backend/.env's IBKR_GATEWAY_URL. Loopback only — the
+      # gateway serves a self-signed HTTPS cert meant for local login only.
+      - "127.0.0.1:5000:5000"
     # backend/.env is optional here: without it the app still runs with the
     # dev JWT fallback, but registration and Plaid linking stay disabled.
     env_file:
@@ -11,13 +20,23 @@ services:
     environment:
       DATABASE_PATH: /app/data/db.sqlite
     volumes:
-      - backend-data:/app/data
+      # Bind mount (not a named volume) so the container reads/writes the
+      # existing db.sqlite already on disk instead of starting empty.
+      - ./backend/db.sqlite:/app/data/db.sqlite
+      # Extract the IBKR Client Portal Gateway zip here (download from IBKR)
+      # so the container can find and launch bin/run.sh at the default path.
+      - ./backend/clientportal.gw:/root/Downloads/clientportal.gw
     restart: unless-stopped
+    mem_limit: 512m
 
   web:
-    build: ./web
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_URL: https://jyodesktop.tailc004f4.ts.net/api/v1
     ports:
-      - "3000:3000"
+      # Bound to loopback only — reached via `tailscale serve`, not raw LAN.
+      - "127.0.0.1:3000:3000"
     env_file:
       # Shares HEALTH_JWT_SECRET with the backend so the web server can verify tokens.
       - path: backend/.env
@@ -30,7 +49,7 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+    mem_limit: 768m
 
 volumes:
-  backend-data:
   web-data:

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
 import { generateId, MONTH_NAMES } from '@/lib/finances/formatters';
 import Modal from '@/components/finances/common/Modal';
 
@@ -20,7 +20,7 @@ const inputClass = 'mt-1.5 w-full rounded-lg border border-white/[0.08] bg-gray-
 const labelClass = 'block text-xs font-medium uppercase tracking-[0.06em] text-gray-500';
 
 export default function DayOverrideForm({ open, onClose, year, month, day, sourceKey, label, amount, overrideId }: Props) {
-  const { dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
   const isIncome = amount >= 0;
   const [amountInput, setAmountInput] = useState(Math.abs(amount).toString());
 

@@ -136,25 +136,40 @@ async fn start_gateway(
         format!("{}/Downloads/clientportal.gw", std::env::var("HOME").unwrap_or_default())
     });
 
-    // spawn() succeeds as long as /bin/sh exists — even if run.sh is missing the
-    // process just dies silently and the UI sits at "Starting…" forever. Verify
-    // the install up front so the user gets an actionable error instead.
-    let run_sh = std::path::Path::new(&gateway_path).join("bin/run.sh");
-    if !run_sh.exists() {
+    // spawn() succeeds as long as the shell/launcher exists — even if the gateway's
+    // own launch script is missing, the process just dies silently and the UI sits
+    // at "Starting…" forever. Verify the install up front so the user gets an
+    // actionable error instead. The gateway ships both a Unix launcher (run.sh,
+    // invoked via /bin/sh) and a Windows one (run.bat, invoked via cmd /c) —
+    // native Windows runs (outside the Linux container) need the latter.
+    #[cfg(windows)]
+    let (shell, launcher, conf) = ("cmd", "bin\\run.bat", "root\\conf.yaml");
+    #[cfg(not(windows))]
+    let (shell, launcher, conf) = ("/bin/sh", "bin/run.sh", "root/conf.yaml");
+
+    let launcher_path = std::path::Path::new(&gateway_path).join(launcher);
+    if !launcher_path.exists() {
         return Err(ApiError::internal(format!(
-            "IBKR Client Portal Gateway not found at {gateway_path} (missing bin/run.sh). \
+            "IBKR Client Portal Gateway not found at {gateway_path} (missing {launcher}). \
              Download it from IBKR or set IBKR_GATEWAY_PATH in backend/.env."
         )));
     }
 
     // Non-blocking spawn — the gateway keeps running in the background.
-    std::process::Command::new("/bin/sh")
-        .args(["bin/run.sh", "root/conf.yaml"])
+    #[cfg(windows)]
+    let spawn_result = std::process::Command::new(shell)
+        .args(["/c", launcher, conf])
         .current_dir(&gateway_path)
-        .spawn()
-        .map_err(|e| {
-            ApiError::internal(format!("Could not launch gateway at {gateway_path}: {e}"))
-        })?;
+        .spawn();
+    #[cfg(not(windows))]
+    let spawn_result = std::process::Command::new(shell)
+        .args([launcher, conf])
+        .current_dir(&gateway_path)
+        .spawn();
+
+    spawn_result.map_err(|e| {
+        ApiError::internal(format!("Could not launch gateway at {gateway_path}: {e}"))
+    })?;
 
     Ok(StatusCode::ACCEPTED)
 }

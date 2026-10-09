@@ -1,10 +1,12 @@
 import { useState, useMemo } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES } from '@/lib/finances/formatters';
 import {
   getMonthlyNetPay,
   calculateBiweeklyPaycheckNet,
   getBiweeklyDatesInMonth,
+  getContribFromMonth,
 } from '@/lib/finances/tax';
 import { getPlannedMonthlyContribution, getContributionLimit, getContributionsTotal } from '@/lib/finances/contributions';
 
@@ -35,7 +37,19 @@ interface VirtualRow {
 }
 
 export default function TransactionList() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    payConfig: s.payConfig,
+    activeYear: s.activeYear,
+    holidays: s.holidays,
+    paychecks: s.paychecks,
+    creditCards: s.creditCards,
+    monthlyBills: s.monthlyBills,
+    recurringPayments: s.recurringPayments,
+    transactions: s.transactions,
+    contributionLimits: s.contributionLimits,
+    contributions: s.contributions,
+  })));
 
   const now = new Date();
   const [tab, setTab] = useState<Tab>('all');
@@ -82,14 +96,14 @@ export default function TransactionList() {
       const limit = getContributionLimit(state, '401k', year);
       const contributed = getContributionsTotal(state, '401k', year);
       const remaining = Math.max(0, limit - contributed);
-      const fromMonth = payConfig.contrib401kFromMonth ?? 1;
+      const fromMonth = getContribFromMonth(payConfig, year);
       let totalChecks = 0;
       for (let m = fromMonth; m <= 12; m++) {
         totalChecks += getBiweeklyDatesInMonth(biweeklyStart, year, m).length;
       }
       const auto401kPerCheck = totalChecks > 0 ? Math.round(remaining / totalChecks * 100) / 100 : 0;
 
-      const net = calculateBiweeklyPaycheckNet(payConfig, { traditional401kPerCheck: auto401kPerCheck }, selectedMonth);
+      const net = calculateBiweeklyPaycheckNet(payConfig, { traditional401kPerCheck: auto401kPerCheck }, selectedMonth, year);
       const days = getBiweeklyDatesInMonth(biweeklyStart, year, selectedMonth);
       for (const day of days) {
         rows.push({

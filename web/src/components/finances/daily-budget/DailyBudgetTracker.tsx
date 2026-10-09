@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import Link from 'next/link';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_FULL_NAMES } from '@/lib/finances/formatters';
 import { getDailyBudgetSummary } from '@/lib/finances/calculations';
 import SummaryCard from '@/components/finances/common/SummaryCard';
@@ -11,7 +13,12 @@ const navBtn =
   'rounded-lg border border-white/[0.08] px-2.5 py-1.5 text-sm text-gray-300 transition-colors hover:bg-white/5 hover:text-gray-100';
 
 export default function DailyBudgetTracker() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    creditCards: s.creditCards,
+    transactions: s.transactions,
+    spendBudgetOverride: s.spendBudgetOverride,
+  })));
 
   const now = useMemo(() => new Date(), []);
   const [sel, setSel] = useState({ year: now.getFullYear(), month: now.getMonth() + 1 });
@@ -45,6 +52,7 @@ export default function DailyBudgetTracker() {
   const { totalBudget, spent, remaining, perDay, perWeek, daysLeft, weeksLeft, perCard } = summary;
   const spentPct = totalBudget > 0 ? Math.min(100, (spent / totalBudget) * 100) : 0;
   const overBudget = remaining < 0;
+  const hasAnyTravelBudget = perCard.some(c => c.travelBudget > 0);
   const monthLabel = `${MONTH_FULL_NAMES[summary.month - 1]} ${summary.year}`;
 
   const leftSubtitle =
@@ -98,12 +106,20 @@ export default function DailyBudgetTracker() {
               )}
             </>
           ) : (
-            <button
-              onClick={startEdit}
-              className="rounded-lg border border-white/[0.08] px-3 py-1.5 text-sm font-medium text-gray-300 transition-colors hover:bg-white/5 hover:text-gray-100"
-            >
-              {summary.override !== null ? 'Edit budget' : 'Set budget'}
-            </button>
+            <>
+              <Link
+                href="/finances/analytics/travel"
+                className="rounded-lg border border-white/[0.08] px-3 py-1.5 text-sm font-medium text-gray-300 transition-colors hover:bg-white/5 hover:text-gray-100"
+              >
+                Split Transactions
+              </Link>
+              <button
+                onClick={startEdit}
+                className="rounded-lg border border-white/[0.08] px-3 py-1.5 text-sm font-medium text-gray-300 transition-colors hover:bg-white/5 hover:text-gray-100"
+              >
+                {summary.override !== null ? 'Edit budget' : 'Set budget'}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -131,7 +147,7 @@ export default function DailyBudgetTracker() {
         <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <SummaryCard
-              title="Monthly Budget"
+              title={hasAnyTravelBudget ? 'Day-to-Day Budget' : 'Monthly Budget'}
               value={formatCurrency(totalBudget)}
               subtitle={
                 summary.override !== null
@@ -167,7 +183,44 @@ export default function DailyBudgetTracker() {
                 style={{ width: `${spentPct}%` }}
               />
             </div>
+            {summary.travelBudgetTotal <= 0 && summary.travelSpent > 0 && (
+              <p className="mt-2 text-xs text-gray-600">
+                + {formatCurrency(summary.travelSpent)} tagged as travel, kept out of the everyday total above.{' '}
+                <Link href="/finances/analytics/travel" className="text-blue-400 hover:text-blue-300">
+                  Review
+                </Link>
+              </p>
+            )}
           </section>
+
+          {summary.travelBudgetTotal > 0 && (() => {
+            const travelPct = Math.min(100, (summary.travelSpent / summary.travelBudgetTotal) * 100);
+            const travelOver = summary.travelRemaining < 0;
+            return (
+              <section className="rounded-2xl border border-violet-800/30 bg-violet-950/10 p-5">
+                <div className="mb-2 flex items-center justify-between text-xs text-gray-500">
+                  <span className="font-medium text-violet-300">Travel — {formatCurrency(summary.travelSpent)} of {formatCurrency(summary.travelBudgetTotal)}</span>
+                  <span className={travelOver ? 'text-red-400' : 'text-gray-500'}>
+                    {travelOver
+                      ? `${formatCurrency(Math.abs(summary.travelRemaining))} over`
+                      : `${formatCurrency(summary.travelRemaining)} left`}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                  <div
+                    className={`h-full rounded-full ${travelOver ? 'bg-red-400/80' : 'bg-violet-400/80'}`}
+                    style={{ width: `${travelPct}%` }}
+                  />
+                </div>
+                <p className="mt-2 text-xs text-gray-600">
+                  Kept separate from the day-to-day allowance above.{' '}
+                  <Link href="/finances/analytics/travel" className="text-blue-400 hover:text-blue-300">
+                    Tag transactions
+                  </Link>
+                </p>
+              </section>
+            );
+          })()}
 
           {summary.status === 'past' ? (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -220,37 +273,60 @@ export default function DailyBudgetTracker() {
           <section>
             <h2 className="mb-3 text-sm font-medium uppercase tracking-[0.08em] text-gray-500">By Card</h2>
             <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-gray-900/40">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-[0.08em] text-gray-500">
-                    <th className="px-5 py-3 text-left font-medium">Card</th>
-                    <th className="px-5 py-3 text-right font-medium">Budget</th>
-                    <th className="px-5 py-3 text-right font-medium">Spent</th>
-                    <th className="px-5 py-3 text-right font-medium">Left</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {perCard.map(c => {
-                    const cardOver = c.remaining < 0;
-                    return (
-                      <tr key={c.id} className="border-b border-white/[0.04] last:border-0">
-                        <td className="px-5 py-3 font-medium text-gray-100">{c.name}</td>
-                        <td className="px-5 py-3 text-right tabular-nums text-gray-400">
-                          {c.budget > 0 ? formatCurrency(c.budget) : '—'}
-                        </td>
-                        <td className="px-5 py-3 text-right tabular-nums text-gray-300">{formatCurrency(c.spent)}</td>
-                        <td
-                          className={`px-5 py-3 text-right font-medium tabular-nums ${
-                            c.budget <= 0 ? 'text-gray-600' : cardOver ? 'text-red-400' : 'text-emerald-400'
-                          }`}
-                        >
-                          {c.budget > 0 ? formatCurrency(c.remaining) : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-[0.08em] text-gray-500">
+                      <th className="px-5 py-3 text-left font-medium">Card</th>
+                      <th className="px-5 py-3 text-right font-medium">Day-to-Day</th>
+                      <th className="px-5 py-3 text-right font-medium">Spent</th>
+                      <th className="px-5 py-3 text-right font-medium">Left</th>
+                      {hasAnyTravelBudget && (
+                        <>
+                          <th className="px-5 py-3 text-right font-medium text-violet-400">Travel</th>
+                          <th className="px-5 py-3 text-right font-medium text-violet-400">Travel Left</th>
+                        </>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {perCard.map(c => {
+                      const cardOver = c.remaining < 0;
+                      const travelOver = c.travelRemaining < 0;
+                      return (
+                        <tr key={c.id} className="border-b border-white/[0.04] last:border-0">
+                          <td className="px-5 py-3 font-medium text-gray-100">{c.name}</td>
+                          <td className="px-5 py-3 text-right tabular-nums text-gray-400">
+                            {c.budget > 0 ? formatCurrency(c.budget) : '—'}
+                          </td>
+                          <td className="px-5 py-3 text-right tabular-nums text-gray-300">{formatCurrency(c.spent)}</td>
+                          <td
+                            className={`px-5 py-3 text-right font-medium tabular-nums ${
+                              c.budget <= 0 ? 'text-gray-600' : cardOver ? 'text-red-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {c.budget > 0 ? formatCurrency(c.remaining) : '—'}
+                          </td>
+                          {hasAnyTravelBudget && (
+                            <>
+                              <td className="px-5 py-3 text-right tabular-nums text-gray-400">
+                                {c.travelBudget > 0 ? formatCurrency(c.travelBudget) : '—'}
+                              </td>
+                              <td
+                                className={`px-5 py-3 text-right font-medium tabular-nums ${
+                                  c.travelBudget <= 0 ? 'text-gray-600' : travelOver ? 'text-red-400' : 'text-violet-400'
+                                }`}
+                              >
+                                {c.travelBudget > 0 ? formatCurrency(c.travelRemaining) : '—'}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
             {summary.override !== null && (
               <p className="mt-2 text-xs text-gray-600">

@@ -3,3 +3,4 @@ db.sqlite
 db.sqlite-*
 db.sqlite.*
 .env
+clientportal.gw/

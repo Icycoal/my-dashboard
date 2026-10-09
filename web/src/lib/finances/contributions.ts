@@ -1,7 +1,7 @@
 import type { AccountType, FinanceState } from '@/lib/finances-types';
 import { MS_PER_DAY, BIWEEKLY_CHECKS_PER_YEAR, BIWEEKLY_DAYS_PER_CHECK } from './constants';
 import { getBiweeklyDatesInMonth } from './tax';
-import { contribSettings, financeSettings } from '@/lib/clientSettings';
+import { contribSettings, financeSettings, requireBirthday } from '@/lib/clientSettings';
 
 /**
  * Employer HSA deposits land per (biweekly) paycheck, so a year where biweekly pay
@@ -10,7 +10,7 @@ import { contribSettings, financeSettings } from '@/lib/clientSettings';
  * before biweekly pay starts get 0, the transition year gets its actual check count
  * (including a fractional first check), and every full year after gets the whole amount.
  */
-export function getHsaEmployerContribution(state: FinanceState, year: number): number {
+export function getHsaEmployerContribution(state: Pick<FinanceState, 'payConfig'>, year: number): number {
   const annual = financeSettings().hsaEmployerAnnual ?? 0;
   if (annual <= 0) return 0;
 
@@ -50,7 +50,8 @@ function lookupLimit(limits: Record<number, number>, year: number): number {
  */
 function getHsaLimit(year: number): number {
   const cs = contribSettings();
-  const { birthYear, birthMonth, hsaIndividualFromYear, hsaIndividualFromMonth } = financeSettings();
+  const { hsaIndividualFromYear, hsaIndividualFromMonth } = financeSettings();
+  const { birthYear, birthMonth } = requireBirthday();
 
   // Explicit plan change (e.g. left the family plan early): individual limit
   // from this year/month on. 0 = not set, fall through to the automatic
@@ -81,7 +82,7 @@ function getHsaLimit(year: number): number {
 }
 
 export function getContributionLimit(
-  state: FinanceState,
+  state: Pick<FinanceState, 'contributionLimits'>,
   accountType: AccountType,
   year: number,
 ): number {
@@ -100,7 +101,7 @@ export function getContributionLimit(
 }
 
 export function getContributionsTotal(
-  state: FinanceState,
+  state: Pick<FinanceState, 'contributions'>,
   accountType: AccountType,
   year: number,
 ): number {
@@ -110,7 +111,7 @@ export function getContributionsTotal(
 }
 
 export function getLifetimeContributionsTotal(
-  state: FinanceState,
+  state: Pick<FinanceState, 'contributions'>,
   accountType: AccountType,
 ): number {
   return (state.contributions ?? [])
@@ -132,7 +133,7 @@ export function getDaysLeftInYear(year: number): number {
  * no limit set, the user is already at/over the limit, or the year is done.
  */
 export function getPlannedMonthlyContribution(
-  state: FinanceState,
+  state: Pick<FinanceState, 'contributionLimits' | 'contributions' | 'payConfig'>,
   accountType: AccountType,
   year: number,
 ): number {

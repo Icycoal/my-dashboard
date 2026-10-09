@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES } from '@/lib/finances/formatters';
 import { calculateMonthlyPaycheck, calculateAnnualFederalTax, getStandardDeduction, workMonthFor, calculateBiweeklyBreakdown, getBiweeklyDatesInMonth, getEffectiveHourlyRate } from '@/lib/finances/tax';
 import { getPlannedMonthlyContribution, getContributionLimit, getContributionsTotal } from '@/lib/finances/contributions';
 import { getBiweeklyContribAmounts, calculateAnnualTaxSummary } from '@/lib/finances/calculations';
-import { financeSettings, settingsVersion } from '@/lib/clientSettings';
+import { financeSettings } from '@/lib/clientSettings';
 import Modal from '@/components/finances/common/Modal';
 
 const inputClass = 'mt-1.5 w-full rounded-lg border border-white/[0.08] bg-gray-950/60 px-3.5 py-2 text-sm text-gray-100 placeholder:text-gray-600 transition-colors focus:border-white/20 focus:outline-none focus:ring-2 focus:ring-white/5';
@@ -12,7 +13,15 @@ const labelClass = 'block text-xs font-medium uppercase tracking-[0.06em] text-g
 const chipInputClass = 'w-20 rounded-md border border-white/[0.08] bg-gray-950/60 px-1.5 py-0.5 text-right text-xs tabular-nums text-gray-100 focus:border-white/20 focus:outline-none';
 
 export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?: number }) {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    activeYear: s.activeYear,
+    payConfig: s.payConfig,
+    holidays: s.holidays,
+    contributionLimits: s.contributionLimits,
+    contributions: s.contributions,
+  })));
+  const sv = useFinanceStore((s) => s.settingsVersion);
   const year = state.activeYear;
   const { payConfig } = state;
   const holidays = state.holidays ?? [];
@@ -29,6 +38,9 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
   const [firstPayMonthInput, setFirstPayMonthInput] = useState((payConfig.firstPayMonth ?? 1).toString());
   const [annualRaisePctInput, setAnnualRaisePctInput] = useState((payConfig.annualRaisePct ?? '').toString());
   const [raiseStartYearInput, setRaiseStartYearInput] = useState((payConfig.raiseStartYear ?? '').toString());
+  const [promotionRaisePctInput, setPromotionRaisePctInput] = useState((payConfig.promotionRaisePct ?? '').toString());
+  const [promotionIntervalYearsInput, setPromotionIntervalYearsInput] = useState((payConfig.promotionIntervalYears ?? '').toString());
+  const [promotionStartYearInput, setPromotionStartYearInput] = useState((payConfig.promotionStartYear ?? '').toString());
   const [employeeContrib401kPctInput, setEmployeeContrib401kPctInput] = useState((payConfig.employeeContrib401kPct ?? defaultEmployee401kPct).toString());
   const [employerMatchPctInput, setEmployerMatchPctInput] = useState((payConfig.employerMatchPct ?? defaultEmployerMatchPct).toString());
   const [biweeklyStartDateInput, setBiweeklyStartDateInput] = useState(payConfig.biweeklyStartDate ?? '');
@@ -90,6 +102,9 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
         firstPayMonth: parseInt(firstPayMonthInput) > 1 ? parseInt(firstPayMonthInput) : undefined,
         annualRaisePct: parseFloat(annualRaisePctInput) || undefined,
         raiseStartYear: parseInt(raiseStartYearInput) || undefined,
+        promotionRaisePct: parseFloat(promotionRaisePctInput) || undefined,
+        promotionIntervalYears: parseInt(promotionIntervalYearsInput) || undefined,
+        promotionStartYear: parseInt(promotionStartYearInput) || undefined,
         employeeContrib401kPct: parseFloat(employeeContrib401kPctInput) || undefined,
         employerMatchPct: parseFloat(employerMatchPctInput) || undefined,
         biweeklyStartDate: biweeklyStartDateInput || undefined,
@@ -161,11 +176,11 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
     annualHsa: autoAnnualHsa,
   } = useMemo(
     () => getBiweeklyContribAmounts(state, year),
-    // settingsVersion(): getBiweeklyContribAmounts reads settings via the module
-    // singleton, which lands after first render — without this dep the memo keeps
+    // sv: getBiweeklyContribAmounts reads settings via the module singleton,
+    // which lands after first render — without this dep the memo keeps
     // amounts computed from DEFAULT_FINANCE.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, year, settingsVersion()],
+    [state, year, sv],
   );
 
   const hasTrad401k = (payConfig.traditional401k ?? 0) > 0 || auto401kPerCheck > 0 || autoAnnual401k > 0;
@@ -191,6 +206,13 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
       )
     : null;
   const hasFica = totalFica > 0 || (biweeklyBD?.ficaWithheld ?? 0) > 0;
+
+  // Payroll 401k/HSA start year; defaults to the biweekly start year (see getContribFromMonth).
+  const biweeklyStartYear = payConfig.biweeklyStartDate
+    ? new Date(payConfig.biweeklyStartDate + 'T12:00:00').getFullYear()
+    : new Date().getFullYear();
+  const contribFromYear = payConfig.contrib401kFromYear ?? biweeklyStartYear;
+  const contribYearBase = Math.min(biweeklyStartYear, contribFromYear);
 
   function updateField(patch: Partial<typeof payConfig>) {
     dispatch({ type: 'SET_PAY_CONFIG', config: { ...payConfig, ...patch } });
@@ -238,10 +260,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               min="0"
               step="1"
               value={chipTradValue}
-              onChange={e => {
-                setChipTradValue(e.target.value);
-                setManualTrad401kForYear(e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0));
-              }}
+              onChange={e => setChipTradValue(e.target.value)}
               onBlur={e => setManualTrad401kForYear(e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0))}
               placeholder={auto401kPerCheck.toFixed(2)}
               className={chipInputClass}
@@ -254,6 +273,15 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
             >
               {MONTH_NAMES.map((name, i) => (
                 <option key={i} value={i + 1}>{name.slice(0, 3)}</option>
+              ))}
+            </select>
+            <select
+              value={contribFromYear}
+              onChange={e => updateField({ contrib401kFromYear: parseInt(e.target.value) })}
+              className="rounded border border-white/[0.08] bg-gray-950/60 px-1 py-0.5 text-xs text-gray-300 focus:border-white/20 focus:outline-none"
+            >
+              {Array.from({ length: 4 }, (_, i) => contribYearBase + i).map(y => (
+                <option key={y} value={y}>{y}</option>
               ))}
             </select>
           </label>
@@ -272,7 +300,7 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               min="0"
               step="1"
               value={chipRothIraValue}
-              onChange={e => { setChipRothIraValue(e.target.value); updateField({ rothIraMonthly: parseFloat(e.target.value) || 0 }); }}
+              onChange={e => setChipRothIraValue(e.target.value)}
               onBlur={e => updateField({ rothIraMonthly: parseFloat(e.target.value) || 0 })}
               className={chipInputClass}
             />
@@ -302,6 +330,9 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               setFirstPayMonthInput((payConfig.firstPayMonth ?? 1).toString());
               setAnnualRaisePctInput((payConfig.annualRaisePct ?? '').toString());
               setRaiseStartYearInput((payConfig.raiseStartYear ?? '').toString());
+              setPromotionRaisePctInput((payConfig.promotionRaisePct ?? '').toString());
+              setPromotionIntervalYearsInput((payConfig.promotionIntervalYears ?? '').toString());
+              setPromotionStartYearInput((payConfig.promotionStartYear ?? '').toString());
               setEmployeeContrib401kPctInput((payConfig.employeeContrib401kPct ?? defaultEmployee401kPct).toString());
               setEmployerMatchPctInput((payConfig.employerMatchPct ?? defaultEmployerMatchPct).toString());
               setBiweeklyStartDateInput(payConfig.biweeklyStartDate ?? '');
@@ -365,11 +396,12 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
                           <span className="text-[10px] text-gray-600" title={`${b.holidays} holiday(s)`}>−{b.holidays}h</span>
                         )}
                         <input
+                          key={`${year}-${payMonth}`}
                           type="number"
                           min="0"
                           max={b.weekdays}
-                          value={getOOO(payMonth)}
-                          onChange={e => updateOOO(payMonth, parseInt(e.target.value) || 0)}
+                          defaultValue={getOOO(payMonth)}
+                          onBlur={e => updateOOO(payMonth, parseInt(e.target.value) || 0)}
                           className="w-9 rounded border border-white/[0.08] bg-gray-950/60 px-1 py-0.5 text-right text-xs tabular-nums text-gray-300 focus:border-white/20 focus:outline-none"
                           title="OOO days"
                         />
@@ -589,6 +621,45 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               <p className="mt-1 text-[10px] text-gray-600">Raise applies every July from this year on.</p>
             </div>
           </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className={labelClass}>Promotion Raise %</label>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                value={promotionRaisePctInput}
+                onChange={e => setPromotionRaisePctInput(e.target.value)}
+                placeholder="e.g. 10"
+                className={inputClass}
+              />
+              <p className="mt-1 text-[10px] text-gray-600">Stacks on top of the annual raise, every July in a promotion year.</p>
+            </div>
+            <div>
+              <label className={labelClass}>Every N Years</label>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                value={promotionIntervalYearsInput}
+                onChange={e => setPromotionIntervalYearsInput(e.target.value)}
+                placeholder="e.g. 2"
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className={labelClass}>First Promotion Year</label>
+              <input
+                type="number"
+                step="1"
+                value={promotionStartYearInput}
+                onChange={e => setPromotionStartYearInput(e.target.value)}
+                placeholder="e.g. 2028"
+                className={inputClass}
+              />
+              <p className="mt-1 text-[10px] text-gray-600">Then repeats every N years.</p>
+            </div>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className={labelClass}>Employee 401k %</label>
@@ -602,15 +673,15 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
               <p className="mt-1 text-[10px] text-gray-600">% of gross per paycheck. Overrides the fixed dollar amount in projection.</p>
             </div>
             <div>
-              <label className={labelClass}>Employer Match %</label>
+              <label className={labelClass}>Employer Match (% of gross)</label>
               <input
-                type="number" step="0.5" min="0" max="100"
+                type="number" step="0.5" min="0" max="25"
                 value={employerMatchPctInput}
                 onChange={e => setEmployerMatchPctInput(e.target.value)}
-                placeholder="e.g. 3"
+                placeholder="e.g. 6"
                 className={inputClass}
               />
-              <p className="mt-1 text-[10px] text-gray-600">Free money added to 401k on top of your contribution.</p>
+              <p className="mt-1 text-[10px] text-gray-600">Employer deposit as a % of gross pay (a 100% match up to 6% → enter 6).</p>
             </div>
           </div>
           <div className="space-y-3 rounded-lg border border-white/[0.06] bg-gray-950/40 p-4">
@@ -730,8 +801,8 @@ export default function PaySection({ yearlyAutoInvest = 0 }: { yearlyAutoInvest?
 }
 
 function HolidaysModal({ open, onClose, year }: { open: boolean; onClose: () => void; year: number }) {
-  const { state, dispatch } = useFinance();
-  const holidays = state.holidays ?? [];
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const holidays = useFinanceStore((s) => s.holidays) ?? [];
   const [name, setName] = useState('');
   const [date, setDate] = useState('');
 

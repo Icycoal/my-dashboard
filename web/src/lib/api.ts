@@ -3,8 +3,11 @@ import type {
   USDAFoodSummary, DashboardSummary,
 } from "./types";
 
-const HEALTH_BASE = process.env.NEXT_PUBLIC_HEALTH_API ?? process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8080/api/v1";
-const FINANCES_BASE = process.env.NEXT_PUBLIC_FINANCES_API ?? "http://127.0.0.1:8080/api/v1";
+// In the browser, hit the same origin (/api/v1 is proxied to the backend by
+// next.config.js rewrites), so the app works from any host, e.g. over Tailscale.
+const DEFAULT_BASE = typeof window !== "undefined" ? `${window.location.origin}/api/v1` : "http://127.0.0.1:8080/api/v1";
+const HEALTH_BASE = process.env.NEXT_PUBLIC_HEALTH_API ?? process.env.NEXT_PUBLIC_API_URL ?? DEFAULT_BASE;
+const FINANCES_BASE = process.env.NEXT_PUBLIC_FINANCES_API ?? process.env.NEXT_PUBLIC_API_URL ?? DEFAULT_BASE;
 const TOKEN_KEY = "ht.token";
 
 export function getToken(): string | null {

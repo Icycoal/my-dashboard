@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
 import { generateId, MONTH_NAMES } from '@/lib/finances/formatters';
 import type { Paycheck } from '@/lib/finances-types';
 import Modal from '@/components/finances/common/Modal';
@@ -17,7 +17,8 @@ const inputClass = 'mt-1.5 w-full rounded-lg border border-white/[0.08] bg-gray-
 const labelClass = 'block text-xs font-medium uppercase tracking-[0.06em] text-gray-500';
 
 export default function AddPaycheckForm({ open, onClose, defaultMonth, defaultDay, editPaycheck }: Props) {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const activeYear = useFinanceStore((s) => s.activeYear);
   const isEditing = !!editPaycheck;
   const [month, setMonth] = useState((editPaycheck?.month ?? defaultMonth ?? new Date().getMonth() + 1).toString());
   const [day, setDay] = useState((editPaycheck?.day ?? defaultDay)?.toString() ?? '');
@@ -39,7 +40,7 @@ export default function AddPaycheckForm({ open, onClose, defaultMonth, defaultDa
       type: isEditing ? 'UPDATE_PAYCHECK' : 'ADD_PAYCHECK',
       paycheck: {
         id: editPaycheck?.id ?? generateId(),
-        year: editPaycheck?.year ?? state.activeYear,
+        year: editPaycheck?.year ?? activeYear,
         month: parseInt(month),
         day: parseInt(day),
         amount: parseFloat(amount),

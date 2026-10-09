@@ -1,6 +1,6 @@
 import type { FinanceState, Transaction, YearlyPaySchedule, DayOverride } from '@/lib/finances-types';
 import { getDaysInMonth } from './formatters';
-import { getMonthlyNetPay, getBiweeklyDatesInMonth, calculateBiweeklyPaycheckNet, calculateMonthlyPaycheck, calculateBiweeklyBreakdown, getEffectiveHourlyRate, getManualTrad401kPerCheck, calculateAnnualFederalTax, getStandardDeduction, type AnnualTaxSummary } from './tax';
+import { getMonthlyNetPay, getBiweeklyDatesInMonth, getContribFromMonth, calculateBiweeklyPaycheckNet, calculateMonthlyPaycheck, calculateBiweeklyBreakdown, getEffectiveHourlyRate, getManualTrad401kPerCheck, calculateAnnualFederalTax, getStandardDeduction, type AnnualTaxSummary } from './tax';
 import { getContributionLimit, getContributionsTotal, getHsaEmployerContribution } from './contributions';
 import { getMortgageInfo, getMonthlyOwnershipCosts, isOwnedMonth, isOnOrAfterPurchase, isMortgageActiveMonth, isRentCategory } from './realEstate';
 import { BIWEEKLY_CHECKS_PER_YEAR, BIWEEKLY_DAYS_PER_CHECK } from './constants';
@@ -14,7 +14,7 @@ import { financeSettings } from '@/lib/clientSettings';
  * but the annual total still reflects the money that was actually invested this year.
  */
 export function getBiweeklyContribAmounts(
-  state: FinanceState,
+  state: Pick<FinanceState, 'payConfig' | 'contributionLimits' | 'contributions'>,
   year: number,
 ): { perCheck401k: number; perCheckHsa: number; numChecks: number; annual401k: number; annualHsa: number } {
   const { payConfig } = state;
@@ -22,7 +22,7 @@ export function getBiweeklyContribAmounts(
 
   const biweeklyStart = new Date(payConfig.biweeklyStartDate + 'T12:00:00');
   const biweeklyStartYear = biweeklyStart.getFullYear();
-  const fromMonth = year > biweeklyStartYear ? 1 : (payConfig.contrib401kFromMonth ?? 1);
+  const fromMonth = getContribFromMonth(payConfig, year);
   let numChecks = 0;
   for (let m = fromMonth; m <= 12; m++) {
     numChecks += getBiweeklyDatesInMonth(payConfig.biweeklyStartDate, year, m).length;
@@ -75,7 +75,7 @@ export function getBiweeklyContribAmounts(
   return { perCheck401k, perCheckHsa, numChecks, annual401k, annualHsa };
 }
 
-export function getMonthlyTotal(state: FinanceState, year: number, month: number): number {
+export function getMonthlyTotal(state: Pick<FinanceState, 'creditCards' | 'monthlyBills' | 'recurringPayments'>, year: number, month: number): number {
   const billsTotal = state.creditCards.reduce((sum, card) => {
     const bill = state.monthlyBills.find(
       b => b.cardId === card.id && b.year === year && b.month === month
@@ -92,13 +92,13 @@ export function getMonthlyTotal(state: FinanceState, year: number, month: number
   return billsTotal + recurringTotal;
 }
 
-export function getCardMonthlyBill(state: FinanceState, cardId: string, year: number, month: number) {
+export function getCardMonthlyBill(state: Pick<FinanceState, 'monthlyBills'>, cardId: string, year: number, month: number) {
   return state.monthlyBills.find(
     b => b.cardId === cardId && b.year === year && b.month === month
   );
 }
 
-export function getMonthlySpentTotal(state: FinanceState, year: number, month: number): number {
+export function getMonthlySpentTotal(state: Pick<FinanceState, 'monthlyBills'>, year: number, month: number): number {
   return state.monthlyBills
     .filter(b => b.year === year && b.month === month)
     .reduce((sum, b) => sum + b.spentAmount, 0);
@@ -107,9 +107,13 @@ export function getMonthlySpentTotal(state: FinanceState, year: number, month: n
 export interface CardBudgetLine {
   id: string;
   name: string;
+  /** Day-to-day portion: card.monthlyBudget − card.travelBudget. */
   budget: number;
   spent: number;
   remaining: number;
+  travelBudget: number;
+  travelSpent: number;
+  travelRemaining: number;
 }
 
 export interface DailyBudgetSummary {
@@ -117,13 +121,19 @@ export interface DailyBudgetSummary {
   month: number;
   /** Where the target month sits relative to today. */
   status: 'past' | 'current' | 'future';
-  /** Budget actually used: the manual override when set, otherwise the sum of card budgets. */
+  /** Day-to-day budget actually used: the manual override when set, otherwise the sum of each card's (monthlyBudget − travelBudget). */
   totalBudget: number;
-  /** Sum of per-card monthlyBudget, regardless of override (shown for reference). */
+  /** Sum of per-card day-to-day budgets, regardless of override (shown for reference). */
   cardBudgetTotal: number;
   /** The manual override amount when set, else null. */
   override: number | null;
   spent: number;
+  /** Sum of this month's card spend tagged `isTravel` — excluded from `spent`/`remaining`/`perDay`/`perWeek` so a trip doesn't distort the everyday allowance. */
+  travelSpent: number;
+  /** Sum of per-card travelBudget. */
+  travelBudgetTotal: number;
+  /** travelBudgetTotal − travelSpent. */
+  travelRemaining: number;
   remaining: number;
   daysInMonth: number;
   /** Days already elapsed in the month (full month if past, today's date if current, 0 if future). */
@@ -143,15 +153,19 @@ export interface DailyBudgetSummary {
 
 /**
  * "What can I still spend this month" tracker for any month. Budget = sum of
- * each card's monthlyBudget (or the manual override). Spent ignores statement
- * cycles entirely: it sums card transactions dated within the calendar month,
- * mapped to cards by Plaid account. For the current month the remainder is
- * sliced into a per-day / per-week allowance for the days left; past months are
- * fully elapsed (0 days left) and future months have the whole month remaining.
- * `target` defaults to the month containing `now`; `now` is injectable for testing.
+ * each card's day-to-day budget — monthlyBudget minus whatever's carved out as
+ * travelBudget (or the manual override, which stands in for the whole day-to-day
+ * total). Spent ignores statement cycles entirely: it sums card transactions
+ * dated within the calendar month, mapped to cards by Plaid account, and splits
+ * out anything tagged `isTravel` into its own travel bucket so a trip doesn't
+ * distort the everyday allowance. For the current month the day-to-day remainder
+ * is sliced into a per-day / per-week allowance for the days left; past months
+ * are fully elapsed (0 days left) and future months have the whole month
+ * remaining. `target` defaults to the month containing `now`; `now` is
+ * injectable for testing.
  */
 export function getDailyBudgetSummary(
-  state: FinanceState,
+  state: Pick<FinanceState, 'creditCards' | 'transactions' | 'spendBudgetOverride'>,
   target?: { year: number; month: number },
   now: Date = new Date(),
 ): DailyBudgetSummary {
@@ -177,19 +191,38 @@ export function getDailyBudgetSummary(
 
   // Calendar-month spend per card: expense transactions dated this month, on a
   // card account. Statement cycles don't matter — only the transaction date.
+  // Transactions tagged `isTravel` are tallied into their own per-card bucket
+  // and left out of spentByCard so they don't eat into the everyday allowance.
   const spentByCard = new Map<string, number>();
+  const travelSpentByCard = new Map<string, number>();
   for (const tx of state.transactions) {
     if (tx.category === 'Transfer' || tx.amount >= 0) continue;
     if (tx.year !== year || tx.month !== month) continue;
     const cardId = tx.plaidAccountId ? acctToCard.get(tx.plaidAccountId) : undefined;
     if (!cardId) continue;
+    if (tx.isTravel) {
+      travelSpentByCard.set(cardId, (travelSpentByCard.get(cardId) ?? 0) + Math.abs(tx.amount));
+      continue;
+    }
     spentByCard.set(cardId, (spentByCard.get(cardId) ?? 0) + Math.abs(tx.amount));
   }
 
   const perCard: CardBudgetLine[] = state.creditCards.map(card => {
-    const budget = card.monthlyBudget && card.monthlyBudget > 0 ? card.monthlyBudget : 0;
+    const totalCardBudget = card.monthlyBudget && card.monthlyBudget > 0 ? card.monthlyBudget : 0;
+    const travelBudget = card.travelBudget && card.travelBudget > 0 ? card.travelBudget : 0;
+    const budget = Math.max(0, totalCardBudget - travelBudget);
     const spent = spentByCard.get(card.id) ?? 0;
-    return { id: card.id, name: card.name, budget, spent, remaining: budget - spent };
+    const travelSpent = travelSpentByCard.get(card.id) ?? 0;
+    return {
+      id: card.id,
+      name: card.name,
+      budget,
+      spent,
+      remaining: budget - spent,
+      travelBudget,
+      travelSpent,
+      travelRemaining: travelBudget - travelSpent,
+    };
   });
 
   const cardBudgetTotal = perCard.reduce((s, c) => s + c.budget, 0);
@@ -197,6 +230,8 @@ export function getDailyBudgetSummary(
   const totalBudget = override ?? cardBudgetTotal;
   const spent = perCard.reduce((s, c) => s + c.spent, 0);
   const remaining = totalBudget - spent;
+  const travelBudgetTotal = perCard.reduce((s, c) => s + c.travelBudget, 0);
+  const travelSpent = perCard.reduce((s, c) => s + c.travelSpent, 0);
 
   return {
     year,
@@ -206,6 +241,9 @@ export function getDailyBudgetSummary(
     cardBudgetTotal,
     override,
     spent,
+    travelSpent: Math.round(travelSpent * 100) / 100,
+    travelBudgetTotal,
+    travelRemaining: Math.round((travelBudgetTotal - travelSpent) * 100) / 100,
     remaining,
     daysInMonth,
     daysElapsed,
@@ -261,18 +299,38 @@ function applyEvent(
 }
 
 /**
+ * Days since 1970-01-01 for a proleptic-Gregorian (y, m, d), computed with
+ * pure integer arithmetic (Howard Hinnant's days_from_civil). Used instead of
+ * `new Date(...)` in the recurrence checks below, which run for every
+ * (day × transaction) pair across a multi-decade simulation — Date
+ * construction there was measurably the dominant cost.
+ */
+function daysFromCivil(y: number, m: number, d: number): number {
+  y -= m <= 2 ? 1 : 0;
+  const era = Math.floor((y >= 0 ? y : y - 399) / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+/** Sortable integer for a (year, month, day) triple — valid for ordering since month/day are always < 100. */
+function dateKey(y: number, m: number, d: number): number {
+  return y * 10000 + m * 100 + d;
+}
+
+/**
  * Check if a recurring transaction fires on a given date.
  */
 export function doesTransactionOccur(tx: Transaction, year: number, month: number, day: number): boolean {
-  const txDate = new Date(tx.year, tx.month - 1, tx.day);
-  const checkDate = new Date(year, month - 1, day);
+  const txKey = dateKey(tx.year, tx.month, tx.day);
+  const checkKey = dateKey(year, month, day);
 
-  if (checkDate < txDate) return false;
+  if (checkKey < txKey) return false;
 
   if (tx.endDate) {
     const [ey, em, ed] = tx.endDate.split('-').map(Number);
-    const endDate = new Date(ey, em - 1, ed);
-    if (checkDate > endDate) return false;
+    if (checkKey > dateKey(ey, em, ed)) return false;
   }
 
   switch (tx.recurrence) {
@@ -280,8 +338,7 @@ export function doesTransactionOccur(tx: Transaction, year: number, month: numbe
       return tx.year === year && tx.month === month && tx.day === day;
 
     case 'weekly': {
-      const diffTime = checkDate.getTime() - txDate.getTime();
-      const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+      const diffDays = daysFromCivil(year, month, day) - daysFromCivil(tx.year, tx.month, tx.day);
       return diffDays >= 0 && diffDays % 7 === 0;
     }
 
@@ -297,12 +354,69 @@ export function doesTransactionOccur(tx: Transaction, year: number, month: numbe
 }
 
 /**
+ * All days in [1, daysInMonth] this transaction fires on, computed directly
+ * (O(1) for once/monthly/annually, O(occurrences) for weekly) instead of by
+ * calling `doesTransactionOccur` once per day. Same semantics as that
+ * function, just batched per month so `calculateDailyBalances` doesn't have
+ * to rescan every transaction on every single day.
+ */
+function occurrenceDaysInMonth(tx: Transaction, year: number, month: number, daysInMonth: number): number[] {
+  const monthStartKey = dateKey(year, month, 1);
+  const monthEndKey = dateKey(year, month, daysInMonth);
+  const txKey = dateKey(tx.year, tx.month, tx.day);
+  if (txKey > monthEndKey) return [];
+
+  let endKey = Infinity;
+  if (tx.endDate) {
+    const [ey, em, ed] = tx.endDate.split('-').map(Number);
+    endKey = dateKey(ey, em, ed);
+    if (endKey < monthStartKey) return [];
+  }
+  const inRange = (d: number) => {
+    const key = dateKey(year, month, d);
+    return key >= txKey && key <= endKey;
+  };
+
+  switch (tx.recurrence) {
+    case 'once':
+      return tx.year === year && tx.month === month ? [tx.day] : [];
+
+    case 'monthly': {
+      if (!(year > tx.year || (year === tx.year && month >= tx.month))) return [];
+      return tx.day <= daysInMonth && inRange(tx.day) ? [tx.day] : [];
+    }
+
+    case 'annually':
+      return month === tx.month && year >= tx.year && tx.day <= daysInMonth && inRange(tx.day) ? [tx.day] : [];
+
+    case 'weekly': {
+      const monthStartEpoch = daysFromCivil(year, month, 1);
+      const txEpoch = daysFromCivil(tx.year, tx.month, tx.day);
+      let nd = (monthStartEpoch - txEpoch) % 7;
+      if (nd < 0) nd += 7;
+      const firstDay = nd === 0 ? 1 : 8 - nd;
+      const days: number[] = [];
+      for (let d = firstDay; d <= daysInMonth; d += 7) {
+        if (inRange(d)) days.push(d);
+      }
+      return days;
+    }
+
+    default:
+      return [];
+  }
+}
+
+/**
  * Calculate daily balances for a month, starting from a given balance.
  * Accounts for: auto paycheck, credit card bills, recurring payments,
  * one-time transactions, and recurring transactions (weekly/monthly/annually).
  */
 export function calculateDailyBalances(
-  state: FinanceState,
+  state: Pick<FinanceState,
+    'payConfig' | 'dayOverrides' | 'paychecks' | 'creditCards' | 'monthlyBills' |
+    'recurringPayments' | 'transactions' | 'realEstate' | 'brokerageMonthlyPct' |
+    'holidays' | 'contributionLimits' | 'contributions'>,
   year: number,
   month: number,
   startingBalance: number,
@@ -384,6 +498,18 @@ export function calculateDailyBalances(
   const houseCosts = houseActive ? getMonthlyOwnershipCosts(re!) : null;
   const mortgageActive = houseActive && isMortgageActiveMonth(re!, year, month);
 
+  // Bucket each transaction's occurrences for this month once up front,
+  // instead of rescanning every transaction against every day below — the
+  // O(days × transactions) rescan was the dominant cost of this function
+  // across a multi-decade simulation.
+  const txnsByDay: Transaction[][] = Array.from({ length: daysInMonth + 1 }, () => []);
+  for (const t of state.transactions) {
+    if (t.category === 'Transfer') continue;
+    for (const d of occurrenceDaysInMonth(t, year, month, daysInMonth)) {
+      txnsByDay[d].push(t);
+    }
+  }
+
   for (let day = 1; day <= daysInMonth; day++) {
     const events: CalendarEvent[] = [];
     const overridesForDay = (state.dayOverrides ?? []).filter(
@@ -449,15 +575,12 @@ export function calculateDailyBalances(
     });
 
     // Transactions (one-time + recurring: weekly/monthly/annually)
-    state.transactions.forEach(t => {
-      if (t.category === 'Transfer') return;
+    for (const t of txnsByDay[day]) {
       // Rent ends at the house purchase date — ownership costs below replace it.
-      if (re && re.purchaseDate !== '' && isRentCategory(t.category) && isOnOrAfterPurchase(re, year, month, day)) return;
-      if (doesTransactionOccur(t, year, month, day)) {
-        events.push({ label: t.description || t.category, amount: t.amount, txId: t.id });
-        balance += t.amount;
-      }
-    });
+      if (re && re.purchaseDate !== '' && isRentCategory(t.category) && isOnOrAfterPurchase(re, year, month, day)) continue;
+      events.push({ label: t.description || t.category, amount: t.amount, txId: t.id });
+      balance += t.amount;
+    }
 
     // House costs, itemized so each line is visible in the day grid
     if (houseCosts && day === houseDay) {
@@ -510,7 +633,10 @@ export interface ForwardBalanceResult {
  * so callers don't need to re-scan events or re-run the simulation.
  */
 export function calculateForwardBalances(
-  state: FinanceState,
+  state: Pick<FinanceState,
+    'payConfig' | 'dayOverrides' | 'paychecks' | 'creditCards' | 'monthlyBills' |
+    'recurringPayments' | 'transactions' | 'realEstate' | 'brokerageMonthlyPct' |
+    'holidays' | 'contributionLimits' | 'contributions' | 'currentBalance' | 'currentBalanceDate'>,
   throughYear: number,
   throughMonth: number,
 ): ForwardBalanceResult {
@@ -532,14 +658,13 @@ export function calculateForwardBalances(
     const key = `${y}-${String(m).padStart(2, '0')}`;
     const entries = calculateDailyBalances(state, y, m, balance);
 
-    // For the anchor month: the user's currentBalance is what they have at the
-    // START of anchor day (before any events fire that day). So we offset using
-    // the previous day's ending balance (= start-of-anchor-day balance).
+    // For the anchor month: currentBalance is the bank balance as of the END of
+    // the anchor day — a Plaid sync (or a balance typed in from the bank app)
+    // already includes that day's posted activity, so those events must not be
+    // applied on top of it again. Offset against the anchor day's ending balance.
     if (y === anchorYear && m === anchorMonth) {
-      const balanceBeforeAnchorDay = anchorDay > 1
-        ? entries[anchorDay - 2].balance
-        : balance;
-      const offset = state.currentBalance - balanceBeforeAnchorDay;
+      const anchorDayEndBalance = entries[Math.min(anchorDay, entries.length) - 1]?.balance ?? balance;
+      const offset = state.currentBalance - anchorDayEndBalance;
       for (const e of entries) {
         e.balance = Math.round((e.balance + offset) * 100) / 100;
       }
@@ -582,7 +707,7 @@ export function calculateForwardBalances(
  * `fromYear` is treated as the current year for "already contributed" adjustments.
  */
 export function calculateYearlySchedule(
-  state: FinanceState,
+  state: Pick<FinanceState, 'payConfig' | 'holidays' | 'contributionLimits' | 'contributions'>,
   fromYear: number,
   toYear: number,
 ): Record<number, YearlyPaySchedule> {
@@ -622,8 +747,7 @@ export function calculateYearlySchedule(
         fica: bds.reduce((s, b) => s + (b.ficaWithheld ?? 0), 0),
       };
     } else {
-      const contrib401kFromMonth = payConfig.contrib401kFromMonth ?? 1;
-      const checkCountFromMonth = (biweeklyYear != null && yr === biweeklyYear) ? contrib401kFromMonth : 1;
+      const checkCountFromMonth = getContribFromMonth(payConfig, yr);
 
       const rateFirst  = getEffectiveHourlyRate(payConfig, yr, 1);
       const rateSecond = getEffectiveHourlyRate(payConfig, yr, 7);
@@ -675,9 +799,6 @@ export function calculateYearlySchedule(
       // Employer HSA deposits count toward the IRS limit — withhold only what's left.
       const remainingHsa = Math.max(0, limitHsa - hsaEmployer - contributedHsa);
       const perCheckHsa = checksFor401k > 0 ? Math.round(remainingHsa / checksFor401kEff * 100) / 100 : 0;
-
-      const annualGrossApprox = baseGross * BIWEEKLY_CHECKS_PER_YEAR;
-      const employerMatchAnnual = yr < contrib401kStartYear ? 0 : ((payConfig.employerMatchPct ?? defaultEmployerMatchPct) / 100) * annualGrossApprox;
 
       const bdFirst  = calculateBiweeklyBreakdown({ ...payConfig, hourlyRate: rateFirst },  { traditional401kPerCheck: perCheck401kFirst,  hsaPerCheck: perCheckHsa }, undefined, yr);
       const bdSecond = calculateBiweeklyBreakdown({ ...payConfig, hourlyRate: rateSecond }, { traditional401kPerCheck: perCheck401kSecond, hsaPerCheck: perCheckHsa }, undefined, yr);
@@ -768,6 +889,10 @@ export function calculateYearlySchedule(
       // pre-tax benefits premium; mirrors the per-check netPay math above.
       const benefits = (payConfig.benefitsPerCheck ?? 0) * totalChecks * normFactor;
 
+      // Match is a % of what was actually paid this year — a partial/transition year
+      // only earns match on its real gross, not a full year of biweekly checks.
+      const employerMatchAnnual = yr < contrib401kStartYear ? 0 : ((payConfig.employerMatchPct ?? defaultEmployerMatchPct) / 100) * grossPay;
+
       result[yr] = {
         trad401k, roth401k, hsa, rothIra,
         employerMatch: employerMatchAnnual,
@@ -790,7 +915,10 @@ export function calculateYearlySchedule(
  * gross − trad401k − roth401k − hsa − rothIra − benefits − fedTax − fica, and that identity still holds
  * once summed across the year, so there's no need to re-derive fedTax period by period here.
  */
-export function calculateAnnualTaxSummary(state: FinanceState, year: number): AnnualTaxSummary {
+export function calculateAnnualTaxSummary(
+  state: Pick<FinanceState, 'payConfig' | 'holidays' | 'contributionLimits' | 'contributions'>,
+  year: number,
+): AnnualTaxSummary {
   const sched = calculateYearlySchedule(state, year, year)[year];
 
   const totalWithheld = Math.round(

@@ -23,10 +23,10 @@ function buildAppSettings(): AppSettings {
     defaultMortgageRatePct:     byKey["finances.default_mortgage_rate_pct"] as number,
     defaultLoanTermYears:       byKey["finances.default_loan_term_years"] as number,
     defaultAppreciationRatePct: byKey["finances.default_appreciation_rate_pct"] as number,
-    birthYear:                  byKey["finances.birth_year"] as number,
-    birthMonth:                 byKey["finances.birth_month"] as number,
-    // Seeded on next boot for existing DBs — default to the 1st until then.
-    birthDay:                   (byKey["finances.birth_day"] as number | undefined) ?? 1,
+    // No fallback: unset stays null and the client refuses to render projections.
+    birthYear:                  (byKey["finances.birth_year"] as number | null | undefined) ?? null,
+    birthMonth:                 (byKey["finances.birth_month"] as number | null | undefined) ?? null,
+    birthDay:                   (byKey["finances.birth_day"] as number | null | undefined) ?? null,
     budgetWarningThresholdPct:  byKey["finances.budget_warning_threshold_pct"] as number,
     // Seeded on next boot for existing DBs — fall back to 0 (auto age-26 switch) until then.
     hsaIndividualFromYear:      (byKey["finances.hsa_individual_from_year"] as number | undefined) ?? 0,

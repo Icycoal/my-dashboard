@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Area, AreaChart, Legend,
 } from 'recharts';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency } from '@/lib/finances/formatters';
 import { getLifetimeContributionsTotal, getContributionsTotal } from '@/lib/finances/contributions';
 import { calculateForwardBalances, calculateYearlySchedule, getBiweeklyContribAmounts, doesTransactionOccur } from '@/lib/finances/calculations';
 import { getMortgageInfo, getMonthlyOwnershipCosts, isOnOrAfterPurchase, isMortgageActiveMonth, isRentCategory } from '@/lib/finances/realEstate';
 import { getBiweeklyDatesInMonth } from '@/lib/finances/tax';
-import { financeSettings, settingsVersion } from '@/lib/clientSettings';
+import { financeSettings, requireBirthday } from '@/lib/clientSettings';
 
 const inputClass =
   'w-full rounded-lg border border-white/[0.08] bg-gray-950/60 px-3 py-1.5 text-sm tabular-nums text-gray-100 focus:border-white/20 focus:outline-none focus:ring-2 focus:ring-white/5';
@@ -29,17 +30,47 @@ export default function NetWorthProjection({
   startingCardDebts: number;
   onMilestone?: (m: { year: number; age: number } | null) => void;
 }) {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    realEstate: s.realEstate,
+    creditCards: s.creditCards,
+    recurringPayments: s.recurringPayments,
+    transactions: s.transactions,
+    paychecks: s.paychecks,
+    rothSnapshots: s.rothSnapshots,
+    payConfig: s.payConfig,
+    debts: s.debts,
+    dayOverrides: s.dayOverrides,
+    monthlyBills: s.monthlyBills,
+    brokerageMonthlyPct: s.brokerageMonthlyPct,
+    holidays: s.holidays,
+    contributionLimits: s.contributionLimits,
+    contributions: s.contributions,
+    currentBalance: s.currentBalance,
+    currentBalanceDate: s.currentBalanceDate,
+  })));
   const currentYear = new Date().getFullYear();
-  const { birthYear, birthMonth, birthDay, defaultMortgageRatePct, defaultLoanTermYears, defaultAppreciationRatePct } = financeSettings();
+  const { defaultMortgageRatePct, defaultLoanTermYears, defaultAppreciationRatePct } = financeSettings();
+  const { birthYear, birthMonth, birthDay } = requireBirthday();
   // calculateYearlySchedule/calculateForwardBalances/the projection all read settings
   // through the module singleton; sv in their deps forces a recompute once real
   // settings replace the defaults (otherwise ages/limits stay stale post-load).
-  const sv = settingsVersion();
+  const sv = useFinanceStore((s) => s.settingsVersion);
 
   const [years, setYears] = useState(30);
   const [returnRate, setReturnRate] = useState(10);
   const [coastYear, setCoastYear] = useState<number | ''>('');
+
+  // Default the horizon to reach age 60 once real settings (birthYear) have loaded,
+  // rather than the generic 30y default — but only the first time, so it doesn't
+  // clobber a value the user has since changed.
+  const yearsInitialized = useRef(false);
+  useEffect(() => {
+    if (yearsInitialized.current || sv === 0) return;
+    const age = currentYear - birthYear;
+    setYears(Math.max(1, Math.min(60, 60 - age)));
+    yearsInitialized.current = true;
+  }, [sv, birthYear, currentYear]);
 
   const yearlySchedule = useMemo(
     () => calculateYearlySchedule(state, currentYear, currentYear + years),
@@ -239,7 +270,6 @@ export default function NetWorthProjection({
     const monthlyRate    = annualRate / 12;
     const checkRate      = (1 + annualRate) ** (1 / 26) - 1;   // per biweekly check
     const now = new Date();
-    const monthsLeftThisYear = 12 - now.getMonth();
 
     const biweeklyStartDate = state.payConfig.biweeklyStartDate ?? null;
     const biweeklyStartYear = biweeklyStartDate
@@ -316,25 +346,37 @@ export default function NetWorthProjection({
     for (let y = 1; y <= Math.max(years, 60); y++) {
       const projYear  = currentYear + y;
       const accumYear = projYear - 1;
-      const monthsInYear = y === 1 ? monthsLeftThisYear : 12; // used only for non-biweekly fallback
       const sched = yearlySchedule[accumYear];
       const ref = sched ?? lastSched;
 
       // Use biweekly compounding when in biweekly territory, monthly otherwise.
+      // Each period is a real calendar date. In the current year only periods after
+      // today are simulated — earlier checks are already in today's balances.
       const isBiweekly = biweeklyStartDate != null && biweeklyStartYear != null && accumYear >= biweeklyStartYear;
-      let numPeriods: number;
+      const isCurrentYear = accumYear === currentYear;
       let iRate: number;   // investment rate per period
+      let allPeriodDates: string[];
+      // Payroll periods the schedule's annual totals are spread across (may exclude
+      // pre-eligibility checks in the biweekly transition year).
+      let payrollPeriods: number;
       if (isBiweekly) {
-        numPeriods = accumYear === currentYear
-          ? getBiweeklyContribAmounts(state, accumYear).numChecks
-          : (() => { let n = 0; for (let m = 1; m <= 12; m++) n += getBiweeklyDatesInMonth(biweeklyStartDate!, accumYear, m).length; return n; })();
+        allPeriodDates = [];
+        for (let m = 1; m <= 12; m++) {
+          for (const d of getBiweeklyDatesInMonth(biweeklyStartDate!, accumYear, m)) {
+            allPeriodDates.push(`${accumYear}-${pad2(m)}-${pad2(d)}`);
+          }
+        }
+        payrollPeriods = isCurrentYear ? getBiweeklyContribAmounts(state, accumYear).numChecks : allPeriodDates.length;
         iRate = checkRate;
       } else {
-        numPeriods = monthsInYear > 0 ? monthsInYear : 12;
+        allPeriodDates = Array.from({ length: 12 }, (_, i) =>
+          `${accumYear}-${pad2(i + 1)}-${pad2(new Date(accumYear, i + 1, 0).getDate())}`);
+        payrollPeriods = 12;
         iRate = monthlyRate;
       }
-
-      const periods = numPeriods > 0 ? numPeriods : (isBiweekly ? 26 : 12);
+      const periodDates = isCurrentYear ? allPeriodDates.filter(d => d > todayIso) : allPeriodDates;
+      const periods = periodDates.length;
+      const perDivisor = Math.max(payrollPeriods, periods, 1);
       const coasting = coastYear !== '' && accumYear >= coastYear;
 
       // Deficit: cash flow simulation shows negative end-of-year balance → stop all
@@ -349,16 +391,18 @@ export default function NetWorthProjection({
       const ytd401k    = accumYear === currentYear ? getContributionsTotal(state, '401k',     accumYear) : 0;
       const ytdHsa     = accumYear === currentYear ? getContributionsTotal(state, 'HSA',      accumYear) : 0;
       const ytdRothIra = accumYear === currentYear ? getContributionsTotal(state, 'Roth IRA', accumYear) : 0;
-      const ytdTotal   = ytd401k + ytdHsa + ytdRothIra;
 
-      const per401k          = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.trad401k ?? 0) - ytd401k) / periods;
-      const perEmployerMatch = (coasting || inDeficit) ? 0 : (ref?.employerMatch ?? 0) / periods;
-      const perHsaEmployer   = (coasting || inDeficit) ? 0 : (ref?.hsaEmployer   ?? 0) / periods;
-      const perHsa           = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.hsa     ?? 0) - ytdHsa) / periods;
-      const perRothIra       = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.rothIra ?? 0) - ytdRothIra) / periods;
+      // Annual totals are spread across every payroll period; only the remaining ones apply.
+      const per401k          = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.trad401k ?? 0) - ytd401k) / perDivisor;
+      const perEmployerMatch = (coasting || inDeficit) ? 0 : (ref?.employerMatch ?? 0) / perDivisor;
+      const perHsaEmployer   = (coasting || inDeficit) ? 0 : (ref?.hsaEmployer   ?? 0) / perDivisor;
+      const perHsa           = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.hsa     ?? 0) - ytdHsa) / perDivisor;
+      const perRothIra       = (coasting || inDeficit) ? 0 : Math.max(0, (ref?.rothIra ?? 0) - ytdRothIra) / perDivisor;
 
+      // The cash-flow sim starts at the balance date, so its current-year brokerage
+      // is already just the remaining months — spread it over the remaining periods.
       const annualBrokerage = inDeficit ? 0 : (yearlyBrokerageContribs.get(accumYear) ?? steadyBrokerage);
-      const perBrokerage = (coasting || inDeficit) ? 0 : annualBrokerage / periods;
+      const perBrokerage = (coasting || inDeficit || periods === 0) ? 0 : annualBrokerage / periods;
 
       const investStart = bal401k + balHsa + balRothIra + balBrokerage;
       const investTotals: number[] = [];
@@ -419,28 +463,16 @@ export default function NetWorthProjection({
 
       // Same YTD adjustment: totalInput starts at today's balances, which already
       // include this year's contributions — only count what's still to come.
-      if (!coasting && !inDeficit) totalInput += Math.max(0, (ref?.investmentContribs ?? 0) - ytdTotal) + annualBrokerage;
+      if (!coasting && !inDeficit) {
+        totalInput += (per401k + perEmployerMatch + perHsaEmployer + perHsa + perRothIra) * periods + annualBrokerage;
+      }
 
       const age = accumYear - birthYear;
       const nwEnd = totalAll() - loansAt(accumYear);
 
       // Detect milestones crossed during accumYear and pin them to a real pay date.
       if (nwEnd > prevNetWorth && milestoneTargets.some(t => milestones[t] == null && nwEnd >= t)) {
-        // Calendar date for each compounding period: actual biweekly check dates, or month-ends.
-        const periodDates: string[] = [];
-        if (isBiweekly) {
-          for (let m = 1; m <= 12; m++) {
-            for (const d of getBiweeklyDatesInMonth(biweeklyStartDate!, accumYear, m)) {
-              periodDates.push(`${accumYear}-${pad2(m)}-${pad2(d)}`);
-            }
-          }
-          // periods may exclude early-year checks (contrib window) — keep the last `periods`.
-          periodDates.splice(0, Math.max(0, periodDates.length - periods));
-        } else {
-          for (let m = 12 - periods + 1; m <= 12; m++) {
-            periodDates.push(`${accumYear}-${pad2(m)}-${pad2(new Date(accumYear, m, 0).getDate())}`);
-          }
-        }
+        // periodDates (above) holds each compounding period's real calendar date.
         const investEnd = investTotals[investTotals.length - 1] ?? investStart;
         const otherStart = prevNetWorth - investStart;
         const otherEnd = nwEnd - investEnd;
@@ -769,7 +801,7 @@ export default function NetWorthProjection({
                       {hysaAmt > 0 ? formatCurrency(hysaAmt) : '—'}
                     </td>
                     <td className={`px-4 py-2.5 text-right text-sm tabular-nums font-medium ${isDeficitYear ? 'text-red-400/60' : 'text-gray-200'}`}>
-                      {isDeficitYear ? '—' : formatCurrency(sched.investmentContribs + brokerageAmt + hysaAmt)}
+                      {isDeficitYear ? '—' : formatCurrency(surplus + sched.employerMatch)}
                     </td>
                   </tr>
                 );

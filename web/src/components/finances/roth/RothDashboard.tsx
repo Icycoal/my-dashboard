@@ -1,5 +1,6 @@
 import { useState, useRef } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { parseFidelityCSV } from '@/lib/finances/fidelityCSV';
 import { fetchQuotes } from '@/lib/finances/api';
 import { getLifetimeContributionsTotal } from '@/lib/finances/contributions';
@@ -7,6 +8,7 @@ import SummaryCard from '@/components/finances/common/SummaryCard';
 import Modal from '@/components/finances/common/Modal';
 import ContributionTracker from './ContributionTracker';
 import IBKRSection from './IBKRSection';
+import HSAEmployerCashCard from '@/components/finances/accounts/HSAEmployerCashCard';
 import type { RothSnapshot, RothHolding, AccountType } from '@/lib/finances-types';
 import type { FinanceAction } from '@/lib/finances-types';
 
@@ -233,7 +235,11 @@ function HoldingsTable({
 }
 
 export default function RothDashboard() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    rothSnapshots: s.rothSnapshots,
+    contributions: s.contributions,
+  })));
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -473,6 +479,7 @@ export default function RothDashboard() {
               <IBKRSection />
             </div>
           )}
+          {filterAccount === 'HSA' && <HSAEmployerCashCard />}
           <div className="rounded-2xl border border-dashed border-white/[0.08] p-12 text-center">
             <p className="text-sm font-medium text-gray-300">No snapshot for {filterAccount}</p>
             <p className="mt-1 text-sm text-gray-600">Use Manual Entry or Import CSV above.</p>
@@ -485,6 +492,7 @@ export default function RothDashboard() {
               <IBKRSection />
             </div>
           )}
+          {filterAccount === 'HSA' && <HSAEmployerCashCard />}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <SummaryCard title="Portfolio Value" value={fmt(latest.totalValue)} color="blue" />
             <SummaryCard

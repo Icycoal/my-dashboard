@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, generateId } from '@/lib/finances/formatters';
 import {
   getContributionLimit,
@@ -22,7 +23,12 @@ function todayISO() {
 }
 
 export default function ContributionTracker() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    contributions: s.contributions,
+    contributionLimits: s.contributionLimits,
+    payConfig: s.payConfig,
+  })));
   const currentYear = new Date().getFullYear();
   const [year, setYear] = useState(currentYear);
   const [showForm, setShowForm] = useState(false);

@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
 import { fetchFilings, fetchHoldings } from '@/lib/finances/api';
 import { clientAlgorithmConfig } from '@/lib/clientSettings';
 import type { AlgorithmCache, ManagerFilingData, ThirteenFHolding } from '@/lib/finances-types';
@@ -11,7 +11,7 @@ export interface FetchProgress {
 }
 
 export function useAlgorithmFetch() {
-  const { dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
   const [fetching, setFetching] = useState(false);
   const [progress, setProgress] = useState<FetchProgress | null>(null);
   const [error, setError] = useState<string | null>(null);

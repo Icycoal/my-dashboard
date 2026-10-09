@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_FULL_NAMES, getCurrentMonthYear } from '@/lib/finances/formatters';
 import { getMonthlyTotal, getMonthlySpentTotal } from '@/lib/finances/calculations';
 import SummaryCard from '@/components/finances/common/SummaryCard';
@@ -11,7 +12,12 @@ import AddRecurringForm from './AddRecurringForm';
 import BudgetDashboard from '../budgets/BudgetDashboard';
 
 export default function CreditCardDashboard() {
-  const { state } = useFinance();
+  const state = useFinanceStore(useShallow((s) => ({
+    activeYear: s.activeYear,
+    creditCards: s.creditCards,
+    monthlyBills: s.monthlyBills,
+    recurringPayments: s.recurringPayments,
+  })));
   const [showAddCard, setShowAddCard] = useState(false);
   const [showAddRecurring, setShowAddRecurring] = useState(false);
   const year = state.activeYear;

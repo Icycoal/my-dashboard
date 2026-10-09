@@ -6,7 +6,10 @@ export interface CreditCard {
   openedDate?: string;
   benefits?: string;
   plaidAccountId?: string;
+  /** Total monthly budget for the card (day-to-day + travel combined) — still what cash-flow projections and other totals use. */
   monthlyBudget?: number;
+  /** Portion of `monthlyBudget` set aside for travel; the daily budget calculator uses `monthlyBudget - travelBudget` as its day-to-day allowance. */
+  travelBudget?: number;
 }
 
 export interface MonthlyBill {
@@ -62,6 +65,8 @@ export interface Transaction {
   endDate?: string; // YYYY-MM-DD, inclusive — only applies to recurring transactions
   plaidTransactionId?: string;
   plaidAccountId?: string;
+  /** Tagged as travel spend — excluded from the daily budget's spent/remaining/perDay/perWeek so a trip doesn't distort the everyday allowance. Set via the Daily Budget "Split Transactions" subpage. */
+  isTravel?: boolean;
 }
 
 export interface PlaidLinkedAccount {
@@ -70,6 +75,16 @@ export interface PlaidLinkedAccount {
   type: string;
   subtype: string | null;
   mask: string | null;
+  /** Live balance from the last sync (amount owed for credit accounts). */
+  balance?: number | null;
+}
+
+/** A bank account tracked by hand — no Plaid connection. Counts toward cash. */
+export interface ManualAccount {
+  id: string;
+  name: string;
+  balance: number;
+  updatedAt: string; // ISO date "YYYY-MM-DD"
 }
 
 export interface PlaidAccount {
@@ -88,7 +103,8 @@ export interface PayConfig {
   standardDeduction?: number;
   traditional401k: number; // fixed $ per month, pre-tax
   roth401k: number;        // fixed $ per month, post-tax
-  contrib401kFromMonth?: number; // 1-12, month from which 401k deductions start
+  contrib401kFromMonth?: number; // 1-12, month from which 401k/HSA deductions start (in contrib401kFromYear)
+  contrib401kFromYear?: number;  // year payroll 401k/HSA deductions start; defaults to the biweekly start year
   hsaMonthly: number;      // fixed $ per month, post-tax but tax-deductible on return
   rothIraMonthly: number;  // fixed $ per month, post-tax, no deduction
   oooByMonth?: Record<string, number>; // key: "YYYY-MM", value: out-of-office days
@@ -100,6 +116,9 @@ export interface PayConfig {
   firstPayMonth?: number;          // 1–12: first pay month to show in the monthly table (default 1)
   annualRaisePct?: number;         // e.g. 3 for 3% raise each July
   raiseStartYear?: number;         // year of first raise (raise applies every July from this year on)
+  promotionRaisePct?: number;      // e.g. 10 for a 10% bump stacked on top of the annual raise, every `promotionIntervalYears`
+  promotionIntervalYears?: number; // e.g. 2 for a promotion raise every 2 years
+  promotionStartYear?: number;     // first July the promotion raise applies, then repeats every promotionIntervalYears
   salaryByYear?: Record<string, number>; // annual gross salary override per year; keys are year strings e.g. "2028"; looked up as most-recent entry ≤ current year
   employeeContrib401kPct?: number; // e.g. 6 for 6% of gross; when set, overrides traditional401k dollar amount
   manualTrad401kPerCheckByYear?: Record<string, number>; // fixed $ per biweekly check, overriding the %-of-gross auto calculation; keys are year strings e.g. "2028"; looked up as most-recent entry ≤ current year (so setting a year carries forward until a later year overrides it)
@@ -277,6 +296,12 @@ export interface FinanceState {
   spendBudgetOverride?: number; // optional manual monthly spend budget; when set (>0) replaces the sum of card budgets
   brokerageMonthlyPct?: number; // 0–1: fraction of end-of-month balance to auto-invest; 0 = disabled
   dayOverrides: DayOverride[];
+  /** Uninvested cash sitting in the employer's HSA match account — a separate account from the invested HSA tracked via rothSnapshots. Balance is entered manually; there's no live feed for it. */
+  hsaEmployerCashBalance: number;
+  /** Amount the employer deposits into that cash account per paycheck, used by the "+ Add paycheck" shortcut. */
+  hsaEmployerCashPerCheck: number;
+  /** Hand-tracked bank accounts; their total is part of currentBalance. */
+  manualAccounts: ManualAccount[];
 }
 
 export type FinanceAction =
@@ -311,6 +336,10 @@ export type FinanceAction =
   | { type: 'ADD_PLAID_ACCOUNT'; account: PlaidAccount }
   | { type: 'REMOVE_PLAID_ACCOUNT'; id: string }
   | { type: 'UPDATE_PLAID_ACCOUNT'; account: PlaidAccount }
+  | { type: 'SET_PLAID_BALANCES'; balances: Record<string, number> }
+  | { type: 'ADD_MANUAL_ACCOUNT'; account: ManualAccount }
+  | { type: 'EDIT_MANUAL_ACCOUNT'; account: ManualAccount }
+  | { type: 'DELETE_MANUAL_ACCOUNT'; id: string }
   | { type: 'IMPORT_PLAID_TRANSACTIONS'; transactions: Transaction[] }
   | { type: 'SET_BUDGET'; budget: Budget }
   | { type: 'DELETE_BUDGET'; id: string }
@@ -324,6 +353,8 @@ export type FinanceAction =
   | { type: 'SET_REAL_ESTATE'; config: RealEstateConfig | undefined }
   | { type: 'SET_SPEND_BUDGET'; amount: number | undefined }
   | { type: 'SET_BROKERAGE_PCT'; pct: number }
+  | { type: 'SET_HSA_EMPLOYER_CASH_BALANCE'; balance: number }
+  | { type: 'SET_HSA_EMPLOYER_CASH_PER_CHECK'; amount: number }
   | { type: 'LOAD_STATE'; state: FinanceState };
 
 // ── Admin settings types ─────────────────────────────────────────────────────
@@ -363,9 +394,10 @@ export interface FinanceSettings {
   defaultMortgageRatePct: number;
   defaultLoanTermYears: number;
   defaultAppreciationRatePct: number;
-  birthYear: number;
-  birthMonth: number; // 1–12; used with birthYear to prorate the HSA family→individual limit switch at age 26
-  birthDay: number;   // 1–31; used with birthMonth/birthYear for exact age at projected milestone dates
+  // No defaults — read via requireBirthday(), which throws when unset.
+  birthYear: number | null;
+  birthMonth: number | null; // 1–12; used with birthYear to prorate the HSA family→individual limit switch at age 26
+  birthDay: number | null;   // 1–31; used with birthMonth/birthYear for exact age at projected milestone dates
   budgetWarningThresholdPct: number;
   hsaIndividualFromYear: number; // first year the HSA uses the individual (self-only) limit due to a plan change; 0 = automatic age-26 switch
   hsaIndividualFromMonth: number; // 1–12; first month whose 1st falls under individual coverage — the switch year is prorated by month

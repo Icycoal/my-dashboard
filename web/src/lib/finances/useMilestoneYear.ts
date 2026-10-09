@@ -7,7 +7,12 @@ import { financeSettings } from '@/lib/clientSettings';
  * using a 10% annual return and contributions from the yearly pay schedule.
  * Used to size year pickers and schedule tables across the app.
  */
-export function computeMilestoneYear(state: FinanceState, currentYear: number): number {
+export function computeMilestoneYear(
+  state: Pick<FinanceState,
+    'rothSnapshots' | 'currentBalance' | 'creditCards' | 'monthlyBills' | 'debts' |
+    'payConfig' | 'holidays' | 'contributionLimits' | 'contributions'>,
+  currentYear: number,
+): number {
   const RETURN   = 0.10;
   const HORIZON  = 60;
   const FALLBACK = currentYear + 40;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { CreditCard } from '@/lib/finances-types';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, getCurrentMonthYear } from '@/lib/finances/formatters';
 import { getCardMonthlyBill } from '@/lib/finances/calculations';
 import { computeBillsFromTransactions } from '@/lib/finances/billingCycle';
@@ -14,14 +15,24 @@ interface Props {
 }
 
 export default function CardSummaryCard({ card }: Props) {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    monthlyBills: s.monthlyBills,
+    activeYear: s.activeYear,
+    plaidAccounts: s.plaidAccounts,
+    transactions: s.transactions,
+  })));
   const [linking, setLinking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editStatementDate, setEditStatementDate] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
   const [editOpenedDate, setEditOpenedDate] = useState('');
-  const [editBudget, setEditBudget] = useState('');
+  // The form edits the two pieces directly (day-to-day + travel); monthlyBudget
+  // itself is derived as their sum on save since cash-flow projections and other
+  // totals still key off the combined figure.
+  const [editDayToDayBudget, setEditDayToDayBudget] = useState('');
+  const [editTravelBudget, setEditTravelBudget] = useState('');
   const [editBenefits, setEditBenefits] = useState('');
 
   const { month: currentMonth } = getCurrentMonthYear();
@@ -45,21 +56,29 @@ export default function CardSummaryCard({ card }: Props) {
     setEditStatementDate(card.statementDate.toString());
     setEditDueDate(card.dueDate.toString());
     setEditOpenedDate(card.openedDate ?? '');
-    setEditBudget(card.monthlyBudget?.toString() ?? '');
+    const travel = card.travelBudget && card.travelBudget > 0 ? card.travelBudget : 0;
+    const dayToDay = Math.max(0, (card.monthlyBudget ?? 0) - travel);
+    setEditDayToDayBudget(dayToDay > 0 ? dayToDay.toString() : '');
+    setEditTravelBudget(travel > 0 ? travel.toString() : '');
     setEditBenefits(card.benefits ?? '');
     setEditing(true);
   }
 
   function saveEdit(e: React.FormEvent) {
     e.preventDefault();
-    const budget = parseFloat(editBudget);
+    const dayToDay = parseFloat(editDayToDayBudget);
+    const travel = parseFloat(editTravelBudget);
+    const dayToDayAmount = !isNaN(dayToDay) && dayToDay > 0 ? dayToDay : 0;
+    const travelAmount = !isNaN(travel) && travel > 0 ? travel : 0;
+    const total = dayToDayAmount + travelAmount;
     const updatedCard: CreditCard = {
       ...card,
       name: editName,
       statementDate: parseInt(editStatementDate),
       dueDate: parseInt(editDueDate),
       openedDate: editOpenedDate || undefined,
-      monthlyBudget: !isNaN(budget) && budget > 0 ? budget : undefined,
+      monthlyBudget: total > 0 ? total : undefined,
+      travelBudget: travelAmount > 0 ? travelAmount : undefined,
       benefits: editBenefits || undefined,
     };
     dispatch({ type: 'EDIT_CARD', card: updatedCard });
@@ -137,6 +156,11 @@ export default function CardSummaryCard({ card }: Props) {
                 style={{ width: `${bpct}%` }}
               />
             </div>
+            {card.travelBudget != null && card.travelBudget > 0 && (
+              <p className="text-[11px] text-gray-600">
+                {formatCurrency(budget - card.travelBudget)} day-to-day + {formatCurrency(card.travelBudget)} travel
+              </p>
+            )}
           </div>
         );
       })()}
@@ -192,10 +216,26 @@ export default function CardSummaryCard({ card }: Props) {
               First day the card was active — prevents pre-opening charges from inflating the first cycle.
             </p>
           </div>
-          <div>
-            <label className={labelClass}>Monthly Budget (optional)</label>
-            <input type="number" step="0.01" min="0" value={editBudget} onChange={e => setEditBudget(e.target.value)} className={inputClass} />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelClass}>Day-to-Day Budget (optional)</label>
+              <input type="number" step="0.01" min="0" value={editDayToDayBudget} onChange={e => setEditDayToDayBudget(e.target.value)} className={inputClass} />
+            </div>
+            <div>
+              <label className={labelClass}>Travel Budget (optional)</label>
+              <input type="number" step="0.01" min="0" value={editTravelBudget} onChange={e => setEditTravelBudget(e.target.value)} className={inputClass} />
+            </div>
           </div>
+          {(() => {
+            const total = (parseFloat(editDayToDayBudget) || 0) + (parseFloat(editTravelBudget) || 0);
+            return total > 0 ? (
+              <p className="text-xs text-gray-600">
+                Total monthly budget: {formatCurrency(total)}. The Daily Budget calculator only uses the
+                day-to-day amount — travel spend won't count against it once tagged on the{' '}
+                <a href="/finances/analytics/travel" className="text-blue-400 hover:text-blue-300">Split Transactions</a> page.
+              </p>
+            ) : null;
+          })()}
           <div>
             <label className={labelClass}>Benefits (optional)</label>
             <input type="text" value={editBenefits} onChange={e => setEditBenefits(e.target.value)} className={inputClass} />

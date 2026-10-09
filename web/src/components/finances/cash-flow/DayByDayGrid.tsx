@@ -1,12 +1,29 @@
 import { useState, useMemo } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES, getDaysInMonth } from '@/lib/finances/formatters';
 import { calculateForwardBalances } from '@/lib/finances/calculations';
-import { settingsVersion } from '@/lib/clientSettings';
 import DayDetailModal from './DayDetailModal';
 
 export default function DayByDayGrid() {
-  const { state } = useFinance();
+  const state = useFinanceStore(useShallow((s) => ({
+    activeYear: s.activeYear,
+    payConfig: s.payConfig,
+    dayOverrides: s.dayOverrides,
+    paychecks: s.paychecks,
+    creditCards: s.creditCards,
+    monthlyBills: s.monthlyBills,
+    recurringPayments: s.recurringPayments,
+    transactions: s.transactions,
+    realEstate: s.realEstate,
+    brokerageMonthlyPct: s.brokerageMonthlyPct,
+    holidays: s.holidays,
+    contributionLimits: s.contributionLimits,
+    contributions: s.contributions,
+    currentBalance: s.currentBalance,
+    currentBalanceDate: s.currentBalanceDate,
+  })));
+  const sv = useFinanceStore((s) => s.settingsVersion);
   const year = state.activeYear;
 
   const today = new Date();
@@ -21,11 +38,11 @@ export default function DayByDayGrid() {
 
   const { dailyBalances: balanceMap } = useMemo(
     () => calculateForwardBalances(state, year, 12),
-    // settingsVersion(): the simulation reads settings via the module singleton,
-    // which lands after first render — without this dep the grid keeps balances
-    // computed from DEFAULT_FINANCE.
+    // sv: the simulation reads settings via the module singleton, which lands
+    // after first render — without this dep the grid keeps balances computed
+    // from DEFAULT_FINANCE.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, year, settingsVersion()]
+    [state, year, sv]
   );
 
   const maxDays = Math.max(...months.map(m => getDaysInMonth(year, m)));

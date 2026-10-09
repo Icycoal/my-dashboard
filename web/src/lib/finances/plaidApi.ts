@@ -31,6 +31,8 @@ export async function syncTransactions(): Promise<{
   transactions: Transaction[];
   syncedAt: string;
   cashBalance: number | null;
+  failedInstitutions?: string[];
+  accountBalances?: { accountId: string; balance: number }[];
 }> {
   return healthRequest('plaid/sync', { method: 'POST' });
 }

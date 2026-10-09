@@ -1,10 +1,17 @@
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency } from '@/lib/finances/formatters';
 import { getStandardDeduction, splitAnnualFica } from '@/lib/finances/tax';
 import { calculateAnnualTaxSummary } from '@/lib/finances/calculations';
 
 export default function TaxSummary() {
-  const { state } = useFinance();
+  const state = useFinanceStore(useShallow((s) => ({
+    payConfig: s.payConfig,
+    activeYear: s.activeYear,
+    holidays: s.holidays,
+    contributionLimits: s.contributionLimits,
+    contributions: s.contributions,
+  })));
   const { payConfig, activeYear: year } = state;
 
   const taxSummary = calculateAnnualTaxSummary(state, year);

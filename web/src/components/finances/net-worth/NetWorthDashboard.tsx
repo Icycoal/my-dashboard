@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, generateId } from '@/lib/finances/formatters';
 import SummaryCard from '@/components/finances/common/SummaryCard';
 import Modal from '@/components/finances/common/Modal';
@@ -22,7 +23,15 @@ function currentAndFutureCardBalance(
 }
 
 export default function NetWorthDashboard() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    currentBalance: s.currentBalance,
+    hsaEmployerCashBalance: s.hsaEmployerCashBalance,
+    rothSnapshots: s.rothSnapshots,
+    creditCards: s.creditCards,
+    monthlyBills: s.monthlyBills,
+    debts: s.debts,
+  })));
   const [showDebtForm, setShowDebtForm] = useState(false);
   const [editing, setEditing] = useState<Debt | null>(null);
   const [name, setName] = useState('');
@@ -31,6 +40,10 @@ export default function NetWorthDashboard() {
   const [millionMilestone, setMillionMilestone] = useState<{ year: number; age: number } | null>(null);
 
   const cash = state.currentBalance;
+  // Uninvested HSA employer-match cash — a separate account from the invested HSA in
+  // rothSnapshots/investmentsTotal below. It's flat cash, so it's added straight to
+  // assets rather than run through the investment-growth projection.
+  const hsaEmployerCash = state.hsaEmployerCashBalance ?? 0;
 
   const investmentsByType = useMemo(() => {
     const latestByType = new Map<string, typeof state.rothSnapshots[number]>();
@@ -60,7 +73,7 @@ export default function NetWorthDashboard() {
   const debts = state.debts ?? [];
   const debtsTotal = debts.reduce((s, d) => s + d.balance, 0);
 
-  const totalAssets = cash + investmentsTotal;
+  const totalAssets = cash + hsaEmployerCash + investmentsTotal;
   const totalLiabilities = ccTotal + debtsTotal;
   const netWorth = totalAssets - totalLiabilities;
 
@@ -144,6 +157,16 @@ export default function NetWorthDashboard() {
                 </div>
                 <span className="text-sm font-semibold tabular-nums text-emerald-400">{formatCurrency(cash)}</span>
               </div>
+              {hsaEmployerCash > 0 && (
+                <div className="flex items-center justify-between px-5 py-3">
+                  <div className="flex items-center gap-3">
+                    <div className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    <span className="text-sm text-gray-100">HSA Employer Cash</span>
+                    <span className="rounded-full border border-white/[0.08] px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-gray-500">Uninvested</span>
+                  </div>
+                  <span className="text-sm font-semibold tabular-nums text-emerald-400">{formatCurrency(hsaEmployerCash)}</span>
+                </div>
+              )}
               {investmentsByType.map(([type, value]) => (
                 <div key={type} className="flex items-center justify-between px-5 py-3">
                   <div className="flex items-center gap-3">

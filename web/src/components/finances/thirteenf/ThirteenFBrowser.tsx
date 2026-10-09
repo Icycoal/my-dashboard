@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { searchFunds, fetchFilings, fetchHoldings } from '@/lib/finances/api';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
 import SummaryCard from '@/components/finances/common/SummaryCard';
 import type { ThirteenFManager, ThirteenFFiling, ThirteenFHolding } from '@/lib/finances-types';
 
@@ -13,7 +13,7 @@ type View = 'search' | 'filings' | 'holdings';
 const thClass = 'px-4 py-3 text-[11px] font-medium uppercase tracking-[0.08em] text-gray-500';
 
 export default function ThirteenFBrowser() {
-  const { state } = useFinance();
+  const rothSnapshots = useFinanceStore((s) => s.rothSnapshots);
   const [view, setView] = useState<View>('search');
   const [query, setQuery] = useState('');
   const [managers, setManagers] = useState<ThirteenFManager[]>([]);
@@ -79,7 +79,7 @@ export default function ThirteenFBrowser() {
     else if (view === 'filings') { setView('search'); setFilings([]); setSelectedManager(null); }
   }
 
-  const rothSnapshot = (state.rothSnapshots ?? [])[0] ?? null;
+  const rothSnapshot = (rothSnapshots ?? [])[0] ?? null;
   const rothSymbols = new Set(
     rothSnapshot?.holdings.map(h => h.symbol.toUpperCase()) ?? [],
   );

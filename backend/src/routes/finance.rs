@@ -93,27 +93,49 @@ async fn save(
         return Err(ApiError::bad_request("empty body"));
     }
 
-    // Store the raw body verbatim unless it carries a legacy `transactions`
-    // key, which is split out into rows (matching Swift exactly).
-    let mut to_store = raw.clone();
-    if let Some(mut dict) = serde_json::from_str::<Value>(&raw)
+    let mut posted: Map<String, Value> = serde_json::from_str::<Value>(&raw)
         .ok()
         .and_then(|v| v.as_object().cloned())
-    {
-        if let Some(txns) = as_object_array(dict.get("transactions")) {
-            replace_transactions(&state.pool, &user.id, &txns).await?;
-            dict.remove("transactions");
-            to_store = Value::Object(dict).to_string();
-        }
+        .ok_or_else(|| ApiError::bad_request("invalid body"))?;
+
+    // Transactions live in their own rows — split out and synced separately
+    // (matching Swift exactly), never merged into the blob below.
+    if let Some(txns) = as_object_array(posted.get("transactions")) {
+        replace_transactions(&state.pool, &user.id, &txns).await?;
+        posted.remove("transactions");
     }
 
     let now = now_epoch();
-    let existing: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM finance_states WHERE user_id = ?")
+    let existing: Option<(String, String)> =
+        sqlx::query_as("SELECT id, data FROM finance_states WHERE user_id = ?")
             .bind(uuid_to_db(&user.id))
             .fetch_optional(&state.pool)
             .await?;
-    if let Some((id,)) = existing {
+
+    // Merge the posted top-level keys over whatever's already stored, so a
+    // partial save (e.g. only `budgets` changed) never clobbers the rest of
+    // the blob. Posting the full state still behaves like a full overwrite.
+    //
+    // If the stored blob fails to parse, we must NOT silently fall back to an
+    // empty object — merging a small partial save into "nothing" would wipe
+    // out every field the request didn't mention. Fail loudly instead so a
+    // corrupt row surfaces immediately rather than getting quietly replaced.
+    let merged = if let Some((_, existing_data)) = &existing {
+        let existing_value: Value = serde_json::from_str(existing_data).map_err(|e| {
+            ApiError::internal(format!("stored finance_states row is not valid JSON: {e}"))
+        })?;
+        let mut base = existing_value
+            .as_object()
+            .cloned()
+            .ok_or_else(|| ApiError::internal("stored finance_states row is not a JSON object"))?;
+        base.extend(posted);
+        base
+    } else {
+        posted
+    };
+    let to_store = Value::Object(merged).to_string();
+
+    if let Some((id, _)) = existing {
         sqlx::query("UPDATE finance_states SET data = ?, updated_at = ? WHERE id = ?")
             .bind(&to_store)
             .bind(now)

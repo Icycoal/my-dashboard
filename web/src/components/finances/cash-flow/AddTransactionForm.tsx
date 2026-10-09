@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
 import { generateId, MONTH_NAMES } from '@/lib/finances/formatters';
 import type { RecurrenceType, Transaction } from '@/lib/finances-types';
 import Modal from '@/components/finances/common/Modal';
@@ -52,7 +52,8 @@ function fieldsFrom(defaults: TransactionDefaults | undefined, defaultMonth: num
 }
 
 export default function AddTransactionForm({ open, onClose, defaultMonth, defaultDay, defaults, editTransaction }: Props) {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const activeYear = useFinanceStore((s) => s.activeYear);
   const isEditing = !!editTransaction;
   const initial = fieldsFrom(defaults, defaultMonth, defaultDay, editTransaction);
 
@@ -90,7 +91,7 @@ export default function AddTransactionForm({ open, onClose, defaultMonth, defaul
         id: editTransaction?.id ?? generateId(),
         category: category || (isExpense ? 'Expense' : 'Income'),
         amount: isExpense ? -parsedAmount : parsedAmount,
-        year: editTransaction?.year ?? state.activeYear,
+        year: editTransaction?.year ?? activeYear,
         month: parseInt(month),
         day: parseInt(day),
         description: description || category || (isExpense ? 'Expense' : 'Income'),

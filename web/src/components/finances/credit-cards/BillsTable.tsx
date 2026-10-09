@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES, getCurrentMonthYear } from '@/lib/finances/formatters';
 import { getCardMonthlyBill, getMonthlyTotal } from '@/lib/finances/calculations';
 import Modal from '@/components/finances/common/Modal';
@@ -8,7 +9,13 @@ const inputClass = 'mt-1.5 w-full rounded-lg border border-white/[0.08] bg-gray-
 const labelClass = 'block text-xs font-medium uppercase tracking-[0.06em] text-gray-500';
 
 export default function BillsTable() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    activeYear: s.activeYear,
+    creditCards: s.creditCards,
+    monthlyBills: s.monthlyBills,
+    recurringPayments: s.recurringPayments,
+  })));
   const year = state.activeYear;
   const { month: currentMonth, year: currentYear } = getCurrentMonthYear();
 

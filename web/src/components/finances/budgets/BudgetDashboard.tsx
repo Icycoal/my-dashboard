@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES, generateId, calcBudgetStatus } from '@/lib/finances/formatters';
 import { getMonthlySpendingByCategory } from '@/lib/finances/spending';
 import { getCardMonthlyBill } from '@/lib/finances/calculations';
@@ -24,7 +25,15 @@ const inputClass =
 const labelClass = 'block text-xs font-medium uppercase tracking-[0.06em] text-gray-500';
 
 export default function BudgetDashboard() {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    activeYear: s.activeYear,
+    budgets: s.budgets,
+    creditCards: s.creditCards,
+    monthlyBills: s.monthlyBills,
+    transactions: s.transactions,
+    recurringPayments: s.recurringPayments,
+  })));
   const now = new Date();
   const [month, setMonth] = useState(now.getMonth() + 1);
   const year = state.activeYear;

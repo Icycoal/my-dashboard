@@ -52,13 +52,21 @@ export function computeBillsFromTransactions(
         .reduce((sum, t) => sum + Math.abs(t.amount), 0);
 
       const rounded = Math.round(spent * 100) / 100;
+
+      // While the cycle is still open, the eventual bill can only go up from here —
+      // floor it at the card's budget so cash flow doesn't understate what's due
+      // just because spending is light so far. Once the cycle closes, the summed
+      // transactions *are* the final total, so use it as-is (even if under budget).
+      const cycleClosed = endDate < today;
+      const budget = card.monthlyBudget && card.monthlyBudget > 0 ? card.monthlyBudget : 0;
+      const billedAmount = cycleClosed ? rounded : Math.max(rounded, budget);
+
       results.push({
         cardId: card.id,
         year,
         month,
         spentAmount: rounded,
-        // If statement has closed, billedAmount = final total; if open, it's a running projection
-        billedAmount: rounded,
+        billedAmount,
       });
     }
   }

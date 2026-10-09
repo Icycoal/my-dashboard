@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES } from '@/lib/finances/formatters';
 
 type RangeOption = '30d' | '90d' | 'ytd' | 'all';
@@ -12,7 +13,10 @@ const RANGE_LABELS: Record<RangeOption, string> = {
 };
 
 export default function TopPurchases() {
-  const { state } = useFinance();
+  const state = useFinanceStore(useShallow((s) => ({
+    creditCards: s.creditCards,
+    transactions: s.transactions,
+  })));
   const [cardId, setCardId] = useState('all');
   const [range, setRange] = useState<RangeOption>('90d');
   const [limit, setLimit] = useState(10);

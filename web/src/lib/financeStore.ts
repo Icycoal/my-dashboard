@@ -1,9 +1,7 @@
-"use client";
-
-import { createContext, useContext, useReducer, useEffect, useRef, useState, type ReactNode } from "react";
-import type { FinanceState, FinanceAction, AppSettings, Transaction, DayOverride } from "@/lib/finances-types";
-import { healthRequest, getToken, authHeaders } from "@/lib/api";
-import { initClientSettings, financeSettings } from "@/lib/clientSettings";
+import { create } from "zustand";
+import type { FinanceState, FinanceAction, Transaction, DayOverride } from "@/lib/finances-types";
+import { healthRequest } from "@/lib/api";
+import { financeSettings } from "@/lib/clientSettings";
 
 function todayISO() {
   const d = new Date();
@@ -39,7 +37,18 @@ const defaultState: FinanceState = {
   debts: [],
   contributions: [],
   dayOverrides: [],
+  hsaEmployerCashBalance: 131.21,
+  hsaEmployerCashPerCheck: 23,
+  manualAccounts: [],
 };
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Manual-account edits shift the cash anchor by the change, keeping its date —
+ *  the cash-flow sim runs forward from currentBalance, which includes them. */
+function shiftCash(state: FinanceState, delta: number): Pick<FinanceState, "currentBalance"> {
+  return { currentBalance: round2(state.currentBalance + delta) };
+}
 
 function financeReducer(state: FinanceState, action: FinanceAction): FinanceState {
   switch (action.type) {
@@ -86,7 +95,15 @@ function financeReducer(state: FinanceState, action: FinanceAction): FinanceStat
     case "DELETE_RECURRING":
       return { ...state, recurringPayments: state.recurringPayments.filter((r) => r.id !== action.id) };
     case "ADD_PAYCHECK":
-      return { ...state, paychecks: [...state.paychecks, action.paycheck] };
+      // Recording a real paycheck is also the "a paycheck happened" signal for the
+      // employer's HSA cash deposit — bump it here so every entry point (calendar,
+      // day-detail modal) picks it up without each caller remembering to.
+      return {
+        ...state,
+        paychecks: [...state.paychecks, action.paycheck],
+        hsaEmployerCashBalance:
+          Math.round(((state.hsaEmployerCashBalance ?? 0) + (state.hsaEmployerCashPerCheck ?? 0)) * 100) / 100,
+      };
     case "UPDATE_PAYCHECK":
       return {
         ...state,
@@ -208,8 +225,46 @@ function financeReducer(state: FinanceState, action: FinanceAction): FinanceStat
     case "UPDATE_PLAID_ACCOUNT":
       return {
         ...state,
-        plaidAccounts: (state.plaidAccounts ?? []).map((a) => (a.id === action.account.id ? action.account : a)),
+        plaidAccounts: (state.plaidAccounts ?? []).map((a) => {
+          if (a.id !== action.account.id) return a;
+          // The accounts endpoint carries no balances — keep the last synced ones.
+          const prev = new Map(a.accounts.map((x) => [x.id, x.balance]));
+          return {
+            ...action.account,
+            accounts: action.account.accounts.map((x) => ({ ...x, balance: x.balance ?? prev.get(x.id) ?? null })),
+          };
+        }),
       };
+    case "SET_PLAID_BALANCES":
+      return {
+        ...state,
+        plaidAccounts: (state.plaidAccounts ?? []).map((a) => ({
+          ...a,
+          accounts: a.accounts.map((x) => (x.id in action.balances ? { ...x, balance: action.balances[x.id] } : x)),
+        })),
+      };
+    case "ADD_MANUAL_ACCOUNT":
+      return {
+        ...state,
+        manualAccounts: [...(state.manualAccounts ?? []), action.account],
+        ...shiftCash(state, action.account.balance),
+      };
+    case "EDIT_MANUAL_ACCOUNT": {
+      const prev = (state.manualAccounts ?? []).find((a) => a.id === action.account.id);
+      return {
+        ...state,
+        manualAccounts: (state.manualAccounts ?? []).map((a) => (a.id === action.account.id ? action.account : a)),
+        ...shiftCash(state, action.account.balance - (prev?.balance ?? 0)),
+      };
+    }
+    case "DELETE_MANUAL_ACCOUNT": {
+      const prev = (state.manualAccounts ?? []).find((a) => a.id === action.id);
+      return {
+        ...state,
+        manualAccounts: (state.manualAccounts ?? []).filter((a) => a.id !== action.id),
+        ...shiftCash(state, -(prev?.balance ?? 0)),
+      };
+    }
     case "SET_BUDGET": {
       const budgets = state.budgets ?? [];
       const exists = budgets.find((b) => b.id === action.budget.id);
@@ -259,6 +314,10 @@ function financeReducer(state: FinanceState, action: FinanceAction): FinanceStat
       return { ...state, spendBudgetOverride: action.amount && action.amount > 0 ? action.amount : undefined };
     case "SET_BROKERAGE_PCT":
       return { ...state, brokerageMonthlyPct: action.pct > 0 ? action.pct : undefined };
+    case "SET_HSA_EMPLOYER_CASH_BALANCE":
+      return { ...state, hsaEmployerCashBalance: action.balance };
+    case "SET_HSA_EMPLOYER_CASH_PER_CHECK":
+      return { ...state, hsaEmployerCashPerCheck: action.amount };
     case "LOAD_STATE": {
       const loaded = { ...defaultState, ...action.state };
       loaded.payConfig = { ...defaultState.payConfig, ...action.state.payConfig };
@@ -270,27 +329,112 @@ function financeReducer(state: FinanceState, action: FinanceAction): FinanceStat
   }
 }
 
-async function saveToBackend(state: FinanceState) {
-  // Transactions live in their own DB rows and are synced separately —
-  // strip them so the blob stays small and the key stays absent.
-  const { transactions: _transactions, ...rest } = state;
-  try {
-    await healthRequest("finances/data", { method: "POST", body: JSON.stringify(rest) });
-  } catch {
-    // server unreachable or unauthorized — ignore, auth guard handles redirect
-  }
+type FinanceStore = FinanceState & {
+  dispatch: (action: FinanceAction) => void;
+  /** Bumped whenever admin settings finish loading (see FinanceBootstrap). The
+   *  settings themselves live in the clientSettings.ts module singleton, not
+   *  here — this field exists purely so components that read that singleton
+   *  during render (via `financeSettings()`) have a real, subscribable value
+   *  to key their memoization on, instead of relying on an ambient re-render. */
+  settingsVersion: number;
+};
+
+export const useFinanceStore = create<FinanceStore>((set) => ({
+  ...defaultState,
+  settingsVersion: 0,
+  dispatch: (action) => set((s) => financeReducer(s, action)),
+}));
+
+export function bumpSettingsVersion() {
+  useFinanceStore.setState((s) => ({ settingsVersion: s.settingsVersion + 1 }));
 }
+
+// ── Persistence ─────────────────────────────────────────────────────────
+// Runs outside React (subscribed once at module scope). Debounces a partial
+// POST of only the top-level keys that actually changed — by reference, not
+// deep-equality: the reducer above only returns new references for the
+// slice(s) a given action touches, so an untouched key is always
+// reference-identical to what was last saved. `transactions` is excluded and
+// kept on the existing dedicated delta-sync endpoint.
+
+const SAVE_DEBOUNCE_MS = 600;
+const PERSISTED_KEYS = Object.keys(defaultState) as (keyof FinanceState)[];
+
+let loaded = false;
+let lastSaved: FinanceState = defaultState;
+let lastSyncedTxns: Map<string, string> | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saving = false;
 
 function txnMap(txns: Transaction[]): Map<string, string> {
   return new Map(txns.map((t) => [t.id, JSON.stringify(t)]));
 }
 
+/** Call once the initial `finances/data` load succeeds. `rawTransactions` is
+ *  the server response's transactions list BEFORE the LOAD_STATE reducer
+ *  strips Transfer-category rows — seeding the sync baseline from it (not
+ *  the post-filter store state) means the very first sync afterward derives
+ *  deletes for those stripped rows, purging them server-side too. */
+export function markLoaded(state: FinanceState, rawTransactions: Transaction[]) {
+  loaded = true;
+  lastSaved = state;
+  lastSyncedTxns = txnMap(rawTransactions);
+}
+
+/** Call when there's no token or the initial load failed — unblocks saving
+ *  (so a fresh session still persists) but leaves `lastSyncedTxns` unset, so
+ *  transaction deletes are never derived from a baseline we don't trust. */
+export function markLoadSkipped() {
+  loaded = true;
+}
+
+/** True when no local edit is waiting to be (or being) saved — i.e. replacing
+ *  the store with fresh server state can't drop unsaved changes. */
+export function canReloadFromServer(): boolean {
+  return loaded && !saveTimer && !saving;
+}
+
+function scheduleSave(state: FinanceState) {
+  if (!loaded) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    void flushSave(state);
+  }, SAVE_DEBOUNCE_MS);
+}
+
+async function flushSave(state: FinanceState) {
+  saveTimer = null;
+  saving = true;
+  try {
+    await saveDirty(state);
+  } finally {
+    saving = false;
+  }
+}
+
+async function saveDirty(state: FinanceState) {
+
+  const dirty: Record<string, unknown> = {};
+  for (const key of PERSISTED_KEYS) {
+    if (key === "transactions") continue;
+    if (state[key] !== lastSaved[key]) dirty[key] = state[key];
+  }
+  if (Object.keys(dirty).length > 0) {
+    try {
+      await healthRequest("finances/data", { method: "POST", body: JSON.stringify(dirty) });
+      lastSaved = state;
+    } catch {
+      // server unreachable or unauthorized — ignore, auth guard handles redirect;
+      // the same dirty keys are retried on the next change since lastSaved didn't move
+    }
+  }
+
+  await syncTransactions(state.transactions);
+}
+
 /** Send only what changed since the last successful sync. */
-async function syncTransactions(
-  transactions: Transaction[],
-  lastSynced: React.MutableRefObject<Map<string, string> | null>,
-) {
-  const last = lastSynced.current;
+async function syncTransactions(transactions: Transaction[]) {
+  const last = lastSyncedTxns;
   if (!last) return; // initial load failed — never derive deletes from an empty baseline
   const current = txnMap(transactions);
   const upserts: Transaction[] = [];
@@ -307,76 +451,12 @@ async function syncTransactions(
       method: "POST",
       body: JSON.stringify({ upserts, deletes }),
     });
-    lastSynced.current = current;
+    lastSyncedTxns = current;
   } catch {
     // keep the old baseline so the delta is retried on the next change
   }
 }
 
-const FinanceContext = createContext<{
-  state: FinanceState;
-  dispatch: React.Dispatch<FinanceAction>;
-} | null>(null);
-
-export function FinanceProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(financeReducer, defaultState);
-  const loaded = useRef(false);
-  const lastSyncedTxns = useRef<Map<string, string> | null>(null);
-  // initClientSettings writes a module-level singleton, which React can't see —
-  // without this bump, components that already rendered with DEFAULT_FINANCE
-  // (e.g. birthYear 2000 → wrong ages) never re-render when the real settings land.
-  const [, setSettingsLoaded] = useState(false);
-
-  useEffect(() => {
-    fetch("/api/admin/settings", { headers: authHeaders() })
-      .then((r) => {
-        if (!r.ok) {
-          // Don't fail silently: defaults (birthYear 2000, generic limits) quietly
-          // poison every age/limit downstream. 401 here usually means the web server
-          // is missing HEALTH_JWT_SECRET (backend/.env ↔ web/.env.local mismatch).
-          console.error(`Admin settings load failed (HTTP ${r.status}) — using DEFAULT settings; ages and limits will be wrong.`);
-          return null;
-        }
-        return r.json();
-      })
-      .then((data: AppSettings | null) => {
-        if (data) {
-          initClientSettings(data);
-          setSettingsLoaded(true);
-        }
-      })
-      .catch((e) => console.error("Admin settings load failed — using DEFAULT settings; ages and limits will be wrong.", e));
-  }, []);
-
-  useEffect(() => {
-    if (!getToken()) {
-      loaded.current = true;
-      return;
-    }
-    healthRequest<Partial<FinanceState>>("finances/data")
-      .then((data) => {
-        if (data && Object.keys(data).length > 0) {
-          dispatch({ type: "LOAD_STATE", state: data as FinanceState });
-        }
-        lastSyncedTxns.current = txnMap(data?.transactions ?? []);
-        loaded.current = true;
-      })
-      .catch(() => {
-        loaded.current = true;
-      });
-  }, []);
-
-  useEffect(() => {
-    if (!loaded.current) return;
-    saveToBackend(state);
-    syncTransactions(state.transactions, lastSyncedTxns);
-  }, [state]);
-
-  return <FinanceContext.Provider value={{ state, dispatch }}>{children}</FinanceContext.Provider>;
-}
-
-export function useFinance() {
-  const ctx = useContext(FinanceContext);
-  if (!ctx) throw new Error("useFinance must be used within FinanceProvider");
-  return ctx;
-}
+useFinanceStore.subscribe((state) => {
+  scheduleSave(state);
+});

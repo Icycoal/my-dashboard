@@ -40,6 +40,7 @@ pub struct BalanceResponse {
 
 #[derive(Deserialize)]
 pub struct PlaidBalanceAccount {
+    pub account_id: String,
     #[serde(rename = "type")]
     pub account_type: String, // "depository", "credit", "investment", ...
     pub balances: Balances,

@@ -3,7 +3,8 @@ import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend,
   LineChart, Line,
 } from 'recharts';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES } from '@/lib/finances/formatters';
 import { getMonthlySpendingByCategory, getMonthlySpendingTotal } from '@/lib/finances/spending';
 import SummaryCard from '@/components/finances/common/SummaryCard';
@@ -15,10 +16,14 @@ const PALETTE = [
 ];
 
 export default function SpendingAnalytics() {
-  const { state } = useFinance();
+  const activeYear = useFinanceStore((s) => s.activeYear);
+  const state = useFinanceStore(useShallow((s) => ({
+    transactions: s.transactions,
+    recurringPayments: s.recurringPayments,
+  })));
   const now = new Date();
   const currentMonth = now.getMonth() + 1;
-  const year = state.activeYear;
+  const year = activeYear;
   const [range, setRange] = useState<3 | 6 | 12>(6);
 
   const months = useMemo(() => {

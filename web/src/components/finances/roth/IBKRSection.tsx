@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { fetchIBKRPortfolio, type IBKRPortfolio } from '@/lib/finances/ibkrApi';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
 import SummaryCard from '@/components/finances/common/SummaryCard';
 import type { RothSnapshot, RothHolding } from '@/lib/finances-types';
 
@@ -100,7 +100,7 @@ function portfolioToSnapshot(data: IBKRPortfolio): RothSnapshot {
 }
 
 export default function IBKRSection() {
-  const { dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
   const [portfolio, setPortfolio] = useState<IBKRPortfolio | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

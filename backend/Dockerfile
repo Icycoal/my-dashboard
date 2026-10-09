@@ -8,7 +8,9 @@ RUN touch src/main.rs && cargo build --release
 
 # Stage 2: Runtime (SQLite is bundled into the binary by sqlx)
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
+# openjdk-17-jre-headless runs the IBKR Client Portal Gateway (a Java app the
+# backend spawns itself — see routes/ibkr.rs).
+RUN apt-get update && apt-get install -y ca-certificates openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/target/release/app ./app
 

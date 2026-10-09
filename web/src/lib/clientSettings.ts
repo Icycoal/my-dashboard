@@ -21,9 +21,9 @@ const DEFAULT_FINANCE: FinanceSettings = {
   defaultMortgageRatePct: 6.5,
   defaultLoanTermYears: 30,
   defaultAppreciationRatePct: 3,
-  birthYear: 2000,
-  birthMonth: 1,
-  birthDay: 1,
+  birthYear: null,
+  birthMonth: null,
+  birthDay: null,
   budgetWarningThresholdPct: 80,
   hsaIndividualFromYear: 0, // 0 = automatic age-26 switch
   hsaIndividualFromMonth: 1,
@@ -115,6 +115,22 @@ export function getClientAppSettings(): AppSettings | null {
 
 export function financeSettings(): FinanceSettings {
   return _settings?.finances ?? DEFAULT_FINANCE;
+}
+
+/** Returns the birthday from settings, or null if any part is missing/invalid. */
+export function birthdayOrNull(s: FinanceSettings | undefined = _settings?.finances): { birthYear: number; birthMonth: number; birthDay: number } | null {
+  if (!s) return null;
+  const { birthYear, birthMonth, birthDay } = s;
+  const ok = Number.isInteger(birthYear) && Number.isInteger(birthMonth) && Number.isInteger(birthDay)
+    && birthMonth! >= 1 && birthMonth! <= 12 && birthDay! >= 1 && birthDay! <= 31;
+  return ok ? { birthYear: birthYear!, birthMonth: birthMonth!, birthDay: birthDay! } : null;
+}
+
+/** Birthday drives every age calculation — there is deliberately no fallback. */
+export function requireBirthday(): { birthYear: number; birthMonth: number; birthDay: number } {
+  const b = birthdayOrNull();
+  if (!b) throw new Error("Birthday is not set — set Birth Year/Month/Day at /admin/settings.");
+  return b;
 }
 
 export function taxSettings(): TaxSettings {

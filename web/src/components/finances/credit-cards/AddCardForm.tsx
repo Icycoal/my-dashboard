@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
 import { generateId } from '@/lib/finances/formatters';
 import Modal from '@/components/finances/common/Modal';
 
@@ -12,7 +12,7 @@ const inputClass = 'mt-1.5 w-full rounded-lg border border-white/[0.08] bg-gray-
 const labelClass = 'block text-xs font-medium uppercase tracking-[0.06em] text-gray-500';
 
 export default function AddCardForm({ open, onClose }: Props) {
-  const { dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
   const [name, setName] = useState('');
   const [statementDate, setStatementDate] = useState('');
   const [dueDate, setDueDate] = useState('');

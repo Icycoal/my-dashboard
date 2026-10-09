@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 echo "Stopping all dashboard services..."
 
+# Git Bash on Windows has no pkill — stop whatever is listening on our ports instead.
+if ! command -v pkill >/dev/null 2>&1 && command -v powershell.exe >/dev/null 2>&1; then
+  for port in 3000 8080; do
+    powershell.exe -NoProfile -Command "\$p = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if (\$p) { Stop-Process -Id \$p -Force; exit 0 } else { exit 1 }" \
+      && echo "  [port $port] stopped" || echo "  [port $port] nothing running"
+  done
+fi
+
 # Next.js frontend (port 3000)
 # Next.js renames its process to "next-server (vX.Y.Z)" once it's up, so
 # "next start" only matches during the brief startup window — match both.

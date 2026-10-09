@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useFinance } from '@/lib/FinanceProvider';
+import { useFinanceStore } from '@/lib/financeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency, MONTH_NAMES, generateId } from '@/lib/finances/formatters';
 import type { DailyBalanceEntry, CalendarEvent } from '@/lib/finances/calculations';
 import type { Transaction, Paycheck } from '@/lib/finances-types';
@@ -33,7 +34,13 @@ function billPeriodFor(year: number, month: number): { billYear: number; billMon
 }
 
 export default function DayDetailModal({ open, onClose, year, month, day, entry }: Props) {
-  const { state, dispatch } = useFinance();
+  const dispatch = useFinanceStore((s) => s.dispatch);
+  const state = useFinanceStore(useShallow((s) => ({
+    transactions: s.transactions,
+    paychecks: s.paychecks,
+    creditCards: s.creditCards,
+    monthlyBills: s.monthlyBills,
+  })));
   const [formMode, setFormMode] = useState<FormMode>(null);
 
   const events = entry?.events ?? [];

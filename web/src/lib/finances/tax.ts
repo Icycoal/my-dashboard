@@ -218,7 +218,9 @@ export function calculateMonthlyPaycheck(
 /**
  * Returns the effective hourly rate for a given pay year and month.
  * Checks salaryByYear first (most-recent entry ≤ year wins), then falls back
- * to annualRaisePct compounding every July from raiseStartYear onward.
+ * to annualRaisePct compounding every July from raiseStartYear onward, stacked
+ * multiplicatively with a periodic promotionRaisePct every promotionIntervalYears
+ * (also applied each July, starting promotionStartYear).
  */
 export function getEffectiveHourlyRate(config: PayConfig, year: number, month: number): number {
   if (config.salaryByYear) {
@@ -229,13 +231,25 @@ export function getEffectiveHourlyRate(config: PayConfig, year: number, month: n
     }
     if (salary != null) return salary / (config.hoursPerDay * 10 * 26);
   }
+
+  // Raises land every July — count how many of each kind have landed by (year, month).
+  const effectiveYear = month < 7 ? year - 1 : year;
+
   const raisePct = (config.annualRaisePct ?? 0) / 100;
-  const raiseStartYear = config.raiseStartYear ?? Infinity;
-  if (raisePct === 0 || year < raiseStartYear) return config.hourlyRate;
-  const raises = month < 7
-    ? Math.max(0, year - raiseStartYear)
-    : Math.max(0, year - raiseStartYear + 1);
-  return config.hourlyRate * Math.pow(1 + raisePct, raises);
+  const raiseStartYear = config.raiseStartYear;
+  const annualRaises = raisePct !== 0 && raiseStartYear != null && effectiveYear >= raiseStartYear
+    ? effectiveYear - raiseStartYear + 1
+    : 0;
+
+  const promoPct = (config.promotionRaisePct ?? 0) / 100;
+  const promoStartYear = config.promotionStartYear;
+  const promoInterval = config.promotionIntervalYears ?? 0;
+  const promotionRaises = promoPct !== 0 && promoStartYear != null && promoInterval > 0 && effectiveYear >= promoStartYear
+    ? Math.floor((effectiveYear - promoStartYear) / promoInterval) + 1
+    : 0;
+
+  if (annualRaises === 0 && promotionRaises === 0) return config.hourlyRate;
+  return config.hourlyRate * Math.pow(1 + raisePct, annualRaises) * Math.pow(1 + promoPct, promotionRaises);
 }
 
 /**
@@ -294,6 +308,22 @@ export interface BiweeklyBreakdown {
   netPay: number;
 }
 
+/**
+ * First month (1-12) of `year` whose biweekly checks carry payroll 401k/HSA, or 13
+ * when none do. Contributions start in contrib401kFromYear (default: the biweekly
+ * start year) at contrib401kFromMonth; every month of every later year applies.
+ */
+export function getContribFromMonth(
+  config: Pick<PayConfig, 'biweeklyStartDate' | 'contrib401kFromYear' | 'contrib401kFromMonth'>,
+  year: number,
+): number {
+  const startYear = config.contrib401kFromYear
+    ?? (config.biweeklyStartDate ? new Date(config.biweeklyStartDate + 'T12:00:00').getFullYear() : null);
+  if (startYear == null || year > startYear) return 1;
+  if (year < startYear) return 13;
+  return config.contrib401kFromMonth ?? 1;
+}
+
 /** Full per-check breakdown computed from hourly rate × 10 workdays. */
 export function calculateBiweeklyBreakdown(
   config: PayConfig,
@@ -308,21 +338,15 @@ export function calculateBiweeklyBreakdown(
   // withholds per period (a smaller check is taxed as if the whole year paid that).
   const annualGross = grossPay * 26;
 
-  const biweeklyStartYear = config.biweeklyStartDate
-    ? new Date(config.biweeklyStartDate + 'T12:00:00').getFullYear()
-    : null;
-  const contrib401kFromMonth = config.contrib401kFromMonth ?? 1;
-  // contrib401kFromMonth only restricts the start year; all months apply in subsequent years.
+  // Payroll 401k/HSA only once contributions have started (see getContribFromMonth).
   const applies401k = month == null
-    || biweeklyStartYear == null
     || year == null
-    || year > biweeklyStartYear
-    || month >= contrib401kFromMonth;
+    || month >= getContribFromMonth(config, year);
   const traditional401k = applies401k
     ? (overrides?.traditional401kPerCheck ?? Math.round((config.traditional401k ?? 0) * 12 / 26 * 100) / 100)
     : 0;
   const roth401k = applies401k ? Math.round((config.roth401k ?? 0) * 12 / 26 * 100) / 100 : 0;
-  const hsaContribution = overrides?.hsaPerCheck
+  const hsaContribution = !applies401k ? 0 : overrides?.hsaPerCheck
     ?? Math.round((overrides?.hsaMonthly ?? config.hsaMonthly ?? 0) * 12 / 26 * 100) / 100;
   const rothIraContribution = Math.round((overrides?.rothIraMonthly ?? config.rothIraMonthly ?? 0) * 12 / 26 * 100) / 100;
   // Pre-tax benefit premiums (Section 125): full amount every check, even a partial one —
