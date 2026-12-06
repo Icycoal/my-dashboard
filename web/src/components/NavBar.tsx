@@ -17,6 +17,7 @@ const financesLinks = [
   { href: "/finances/analytics", label: "Daily Budget" },
   { href: "/finances/net-worth", label: "Net Worth" },
   { href: "/finances/roth", label: "Investments" },
+  { href: "/finances/fund-next", label: "Fund Next" },
   { href: "/finances/research", label: "Research" },
   { href: "/finances/accounts", label: "Accounts" },
 ];

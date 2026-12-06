@@ -40,6 +40,7 @@ const defaultState: FinanceState = {
   hsaEmployerCashBalance: 131.21,
   hsaEmployerCashPerCheck: 23,
   manualAccounts: [],
+  fundNext: { starterMonths: 1, emergencyMonths: 6, monthlyExpensesOverride: 0 },
 };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -318,9 +319,12 @@ function financeReducer(state: FinanceState, action: FinanceAction): FinanceStat
       return { ...state, hsaEmployerCashBalance: action.balance };
     case "SET_HSA_EMPLOYER_CASH_PER_CHECK":
       return { ...state, hsaEmployerCashPerCheck: action.amount };
+    case "SET_FUND_NEXT":
+      return { ...state, fundNext: { ...state.fundNext, ...action.settings } };
     case "LOAD_STATE": {
       const loaded = { ...defaultState, ...action.state };
       loaded.payConfig = { ...defaultState.payConfig, ...action.state.payConfig };
+      loaded.fundNext = { ...defaultState.fundNext, ...action.state.fundNext };
       loaded.transactions = loaded.transactions.filter((t) => t.category !== "Transfer");
       return loaded;
     }

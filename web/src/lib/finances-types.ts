@@ -302,6 +302,17 @@ export interface FinanceState {
   hsaEmployerCashPerCheck: number;
   /** Hand-tracked bank accounts; their total is part of currentBalance. */
   manualAccounts: ManualAccount[];
+  /** Settings for the "What to fund next" page. */
+  fundNext: FundNextSettings;
+}
+
+export interface FundNextSettings {
+  /** Months of expenses for the starter emergency fund. */
+  starterMonths: number;
+  /** Months of expenses for the full emergency fund. */
+  emergencyMonths: number;
+  /** Manual monthly expenses; 0 = estimate from budgets and recurring costs. */
+  monthlyExpensesOverride: number;
 }
 
 export type FinanceAction =
@@ -355,6 +366,7 @@ export type FinanceAction =
   | { type: 'SET_BROKERAGE_PCT'; pct: number }
   | { type: 'SET_HSA_EMPLOYER_CASH_BALANCE'; balance: number }
   | { type: 'SET_HSA_EMPLOYER_CASH_PER_CHECK'; amount: number }
+  | { type: 'SET_FUND_NEXT'; settings: Partial<FundNextSettings> }
   | { type: 'LOAD_STATE'; state: FinanceState };
 
 // ── Admin settings types ─────────────────────────────────────────────────────
